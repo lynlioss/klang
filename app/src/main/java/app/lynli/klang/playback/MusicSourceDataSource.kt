@@ -35,6 +35,11 @@ internal fun sourceFactory(context: Context, cacheAudio: Boolean): DataSource.Fa
                 store.ensureDeviceLibrary()
                 store.offlineUri(identity)?.let { return use(network).open(spec.withUri(it)) }
                 try {
+                    val cachedKey = if (cacheAudio) store.playbackCacheKey(identity) else null
+                    if (cacheAudio && cachedKey != null && SourceAudioCache.get(context).hasCachedPrefix(cachedKey)) {
+                        val cached = SourceAudioCache.get(context).factory(sourceFactory(context, cacheAudio = false))
+                        return use(cached).open(spec.buildUpon().setKey(cachedKey).build())
+                    }
                     return openResolvedStream(resolve = { refresh ->
                         if (refresh) streams.reject(identity)
                         val result = runBlocking(Dispatchers.IO) { streams.resolve(identity, playback = true) }

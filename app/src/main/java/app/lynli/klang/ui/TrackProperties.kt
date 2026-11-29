@@ -58,9 +58,12 @@ internal fun TrackPropertiesSheet(track: Track, state: MusicState, model: MusicV
     var readingSource by remember(track.id) { mutableStateOf(track.providerId != null && !track.offline) }
     LaunchedEffect(track.id) {
         if (track.providerId == null) return@LaunchedEffect
-        sourceStatus = try { model.musicSources.status(track) }
+        sourceStatus = try { model.musicSources.cachedStatus(track) }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { null }
+        sourceStatus = try { model.musicSources.status(track) ?: sourceStatus }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { sourceStatus }
         cachedBytes = try { model.musicSources.cachedBytes(track) }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { 0L }

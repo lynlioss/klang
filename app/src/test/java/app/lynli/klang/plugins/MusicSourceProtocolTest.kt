@@ -6,6 +6,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MusicSourceProtocolTest {
+    @Test fun cachedRecordingKeepsTheYoutubeLinkWhenTheProviderCannotAnswer() {
+        val cached = SourceRecording("abcdefghijk", "Song", "Artist", "Album", 210_000)
+        val status = sourceStatusWithCachedRecording(null, cached, "https://open.spotify.com/track/example")
+        assertEquals("linked", status?.state)
+        assertEquals("https://music.youtube.com/watch?v=abcdefghijk", status?.recordingUrl)
+        assertEquals("Song", status?.recording?.title)
+    }
+
+    @Test fun cachedYoutubeLinkFillsAnUnlinkedOrTemporarilyUnavailableStatus() {
+        val cached = SourceRecording("abcdefghijk", "Song", "Artist", "Album", 210_000)
+        val remote = SourceTrackStatus("none", false, 0, null, null, null)
+        val status = sourceStatusWithCachedRecording(remote, cached, null)
+        assertEquals("none", status?.state)
+        assertEquals("https://music.youtube.com/watch?v=abcdefghijk", status?.recordingUrl)
+        assertEquals("Artist", status?.recording?.artist)
+    }
+
+    @Test fun cachedPlaybackLinkCanBeCombinedWithAFreshSpotifyLink() {
+        val cached = SourceRecording("abcdefghijk", "Song", "Artist", "Album", 210_000)
+        val remote = SourceTrackStatus("linked", true, 0, "https://open.spotify.com/track/example", null, null)
+        val status = sourceStatusWithCachedRecording(remote, cached, null)
+        assertEquals("https://open.spotify.com/track/example", status?.sourceUrl)
+        assertEquals("https://music.youtube.com/watch?v=abcdefghijk", status?.recordingUrl)
+        assertEquals(cached, status?.recording)
+    }
+
     @Test fun catalogIdentityIsStableOpaqueAndScopedToTheProvider() {
         val id = "catalog:track:a/b ?+#ü"
         val source = MusicSourceProtocol.identity("community.music", id)

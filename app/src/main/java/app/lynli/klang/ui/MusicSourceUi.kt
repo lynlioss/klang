@@ -138,7 +138,6 @@ internal fun MusicSourceScreen(destination: SourceDestination, state: MusicState
         val loaded = value.optJSONArray("items")?.jsonObjects().orEmpty().filter { it.optString("kind") == "track" }
             .associate { item -> item.getString("id") to controller.track(plugin.id, item) }
         page = value; tracks = loaded
-        controller.prepare(loaded.values.toList())
     }
     LaunchedEffect(entityId, refresh, resume, config.enabled) {
         loading = true; paging = false; error = null; page = null; tracks = emptyMap(); offset = 0; pageGeneration++
@@ -296,7 +295,6 @@ internal fun MusicSourceScreen(destination: SourceDestination, state: MusicState
                                 .associate { it.getString("id") to controller.track(plugin.id, it) }
                             page = JSONObject(value.toString()).put("items", JSONArray(all))
                             offset = next
-                            controller.prepare(incoming.mapNotNull { tracks[it.optString("id")] })
                             if (cached != null) scope.launch {
                                 try { controller.call(plugin.id, "lookup", args) }
                                 catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }

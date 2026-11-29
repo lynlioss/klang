@@ -24,7 +24,7 @@ internal class SourceAudioCache private constructor(private val context: Context
                 .forEach(stored::removeResource)
         }
     }
-    private val preparation = StreamPreparation(scope, { prefetch(it) }, concurrency = 4, capacity = 32)
+    private val preparation = StreamPreparation(scope, { prefetch(it) }, concurrency = 1, capacity = 4)
     private val prepared = linkedSetOf<String>()
     private val recent = mutableMapOf<String, Long>()
     private val readers = mutableMapOf<String, DataSource>()
@@ -35,12 +35,12 @@ internal class SourceAudioCache private constructor(private val context: Context
         .setCacheKeyFactory { it.key ?: app.lynli.klang.plugins.sourceAudioKey("public", org.json.JSONObject().put("url", it.uri.toString())) }
         .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
-    /** Four bounded readers prepare nearby songs concurrently, pausing when playback buffers. */
+    /** A single bounded reader prepares only the next queued song, pausing while playback buffers. */
     fun prepare(ids: List<String>) {
         val now = System.currentTimeMillis()
         val targets = synchronized(this) {
             recent.entries.removeAll { now - it.value > 60_000 }
-            ids.distinct().filter { it.startsWith("klang-source:") && it !in recent }.take(12)
+            ids.distinct().filter { it.startsWith("klang-source:") && it !in recent }.take(1)
         }
         preparation.pause(false)
         preparation.offer(targets, priority = true)
@@ -68,6 +68,7 @@ internal class SourceAudioCache private constructor(private val context: Context
         val provider = java.net.URI(id).rawAuthority ?: return
         cache.applyContentMetadataMutations(key, ContentMetadataMutations().set("klang.provider", provider).set("klang.track", id))
     }
+    fun hasCachedPrefix(key: String): Boolean = cache.isCached(key, 0, 1)
     fun stats(provider: String): org.json.JSONObject {
         val keys = cache.keys.filter { cache.getContentMetadata(it).get("klang.provider", "") == provider }
         val populated = keys.filter { cache.getCachedSpans(it).isNotEmpty() }
@@ -91,7 +92,7 @@ internal class SourceAudioCache private constructor(private val context: Context
     @Synchronized fun invalidate() { generation++; prepared.clear(); recent.clear(); preparation.clear(); cancelPreparation() }
 
     companion object {
-        private const val PREFIX_BYTES = 768L * 1024
+        private const val PREFIX_BYTES = 192L * 1024
         private var instance: SourceAudioCache? = null
         @Synchronized fun get(context: Context) = instance ?: SourceAudioCache(context.applicationContext).also { instance = it }
     }

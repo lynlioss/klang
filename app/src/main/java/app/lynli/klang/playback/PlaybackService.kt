@@ -185,10 +185,9 @@ class PlaybackService : MediaSessionService() {
         val ids = queuePreparation(player.currentMediaItemIndex, player.mediaItemCount,
             { timeline.getNextWindowIndex(it, player.repeatMode, player.shuffleModeEnabled) },
             { timeline.getPreviousWindowIndex(it, player.repeatMode, player.shuffleModeEnabled) })
-            .map { player.getMediaItemAt(it).mediaId }
+            .take(1).map { player.getMediaItemAt(it).mediaId }
         streams.prepareIdentities(ids)
         SourceAudioCache.get(this).prepare(ids)
-        streams.prepareMatches((0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId })
     }
     private fun checkSourcePlayback() {
         val now = System.currentTimeMillis()

@@ -96,6 +96,15 @@ internal class SourceMediaStore(private val context: Context) {
         val json = providerItem(item).put("providerId", plugin.id).put("badge", spec.badge).put("linkLabel", spec.linkLabel)
         val previous = read(key)
         previous?.optString("offlineUri")?.takeIf { it.isNotBlank() }?.let { json.put("offlineUri", it) }
+        if (previous?.optString("_klangPlaybackPluginVersion")?.let { it.isNotBlank() && it != plugin.version } == true) {
+            json.remove("_klangPlaybackCacheKey")
+            json.remove("_klangPlaybackCacheScope")
+            json.remove("_klangRecording")
+        } else {
+            listOf("_klangPlaybackCacheKey", "_klangPlaybackCacheScope", "_klangRecording")
+                .forEach { name -> if (previous?.has(name) == true) json.put(name, previous.get(name)) }
+        }
+        json.put("_klangPlaybackPluginVersion", plugin.version)
         if (!json.has("added")) previous?.optLong("added")?.let { json.put("added", it) }
         write(key, json)
         return toTrack(key, json)
@@ -114,6 +123,42 @@ internal class SourceMediaStore(private val context: Context) {
     fun item(key: String): JSONObject = providerItem(read(key) ?: error("This song's catalog metadata is unavailable. Open it again in its music source."))
     private fun providerItem(json: JSONObject) = JSONObject(json.toString()).apply {
         listOf("providerId", "badge", "linkLabel", "offlineUri").forEach { remove(it) }
+        keys().asSequence().filter { it.startsWith("_klang") }.toList().forEach(::remove)
+    }
+
+    /** Remember only the public audio-cache key and a validated public YouTube recording identity. */
+    @Synchronized fun rememberPlayback(identity: String, cacheKey: String, scope: String, pluginVersion: String, metadata: JSONObject?) {
+        if (!cacheKey.matches(Regex("[a-f0-9]{64}"))) return
+        val item = read(identity) ?: return
+        if (item.optString("_klangPlaybackCacheKey") == cacheKey && item.optString("_klangPlaybackCacheScope") == scope &&
+            item.optJSONObject("_klangRecording")?.let { it.optString("id").matches(Regex("[A-Za-z0-9_-]{11}")) } == true) return
+        item.put("_klangPlaybackCacheKey", cacheKey).put("_klangPlaybackCacheScope", scope)
+            .put("_klangPlaybackPluginVersion", pluginVersion)
+        val id = metadata?.optString("id").orEmpty()
+        if (id.matches(Regex("[A-Za-z0-9_-]{11}"))) {
+            item.put("_klangRecording", JSONObject().put("id", id)
+                .put("title", metadata?.optString("title").orEmpty().take(1000))
+                .put("artist", metadata?.optString("artist").orEmpty().take(1000))
+                .put("album", metadata?.optString("album").orEmpty().take(1000))
+                .put("durationMs", metadata?.optLong("durationMs", 0L)?.coerceIn(0L, 86_400_000L) ?: 0L))
+        } else item.remove("_klangRecording")
+        write(identity, item)
+    }
+
+    fun playbackCacheKey(identity: String): String? {
+        val item = read(identity) ?: return null
+        val provider = item.optString("providerId").takeIf { it.isNotBlank() } ?: return null
+        val account = read("account:$provider") ?: return null
+        val version = item.optString("_klangPlaybackPluginVersion").takeIf { it.isNotBlank() } ?: return null
+        val scope = "$identity|$version|${account.optString("revision")}|${account.optString("playbackRevision")}"
+        if (item.optString("_klangPlaybackCacheScope") != scope) return null
+        return item.optString("_klangPlaybackCacheKey").takeIf { it.matches(Regex("[a-f0-9]{64}")) }
+    }
+
+    fun cachedRecording(identity: String): SourceRecording? = read(identity)?.optJSONObject("_klangRecording")?.let { value ->
+        value.optString("id").takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) }?.let { id ->
+            SourceRecording(id, value.optString("title"), value.optString("artist"), value.optString("album"), value.optLong("durationMs"))
+        }
     }
     fun offlineUri(key: String): Uri? {
         val item = read(key) ?: return null
@@ -143,14 +188,27 @@ internal class SourceMediaStore(private val context: Context) {
         cachedLibrary = null
         mutableChanges.value++
     }
-    @Synchronized fun acceptAccount(providerId: String, revision: String): Boolean {
+    @Synchronized fun acceptAccount(providerId: String, revision: String, playbackRevision: String = ""): Boolean {
         require(revision.length in 1..200)
         val key = "account:$providerId"
-        if (read(key)?.optString("revision") == revision) return false
+        val current = read(key)
+        if (current?.optString("revision") == revision && current.optString("playbackRevision") == playbackRevision) return false
         clearPages(providerId, includeLibrary = true)
-        write(key, JSONObject().put("revision", revision))
+        write(key, JSONObject().put("revision", revision).put("playbackRevision", playbackRevision))
         mutableChanges.value++
         return true
+    }
+
+    private fun clearPlaybackMetadata(providerId: String) {
+        directory.listFiles()?.filter { it.extension == "json" }?.forEach { file ->
+            val item = runCatching { JSONObject(file.readText()) }.getOrNull() ?: return@forEach
+            if (item.optString("providerId") != providerId || !item.has("_klangPlaybackCacheKey")) return@forEach
+            item.remove("_klangPlaybackCacheKey"); item.remove("_klangPlaybackCacheScope"); item.remove("_klangRecording")
+            val target = android.util.AtomicFile(file)
+            val output = runCatching { target.startWrite() }.getOrNull() ?: return@forEach
+            try { output.write(item.toString().toByteArray()); target.finishWrite(output) }
+            catch (_: Exception) { target.failWrite(output) }
+        }
     }
     fun accountRevision(providerId: String): String? = read("account:$providerId")?.optString("revision")
 
@@ -227,6 +285,7 @@ internal class SourceMediaStore(private val context: Context) {
     @Synchronized
     fun clearPages(providerId: String, includeLibrary: Boolean = false) {
         if (includeLibrary) cachedLibrary = null
+        if (includeLibrary) clearPlaybackMetadata(providerId)
         memory.evictAll()
         directory.listFiles()?.filter { it.extension == "json" }?.forEach { candidate ->
             runCatching { JSONObject(candidate.readText()) }.getOrNull()?.takeIf {

@@ -14,9 +14,17 @@ import kotlinx.coroutines.sync.withLock
 internal data class SourceDestination(val providerId: String, val entityId: String? = null, val root: String = "home")
 
 /** Non-secret link/cache state the source reports for one song. */
-internal data class SourceRecording(val title: String, val artist: String, val album: String, val durationMs: Long)
+internal data class SourceRecording(val id: String, val title: String, val artist: String, val album: String, val durationMs: Long)
 internal data class SourceTrackStatus(val state: String, val verified: Boolean, val retryAt: Long,
     val sourceUrl: String?, val recordingUrl: String?, val recording: SourceRecording?)
+
+internal fun sourceStatusWithCachedRecording(status: SourceTrackStatus?, cached: SourceRecording?, sourceUrl: String?): SourceTrackStatus? {
+    if (status == null) return cached?.let { SourceTrackStatus("linked", true, 0, sourceUrl,
+        "https://music.youtube.com/watch?v=${it.id}", it) }
+    val recording = status.recording ?: cached
+    val link = status.recordingUrl ?: recording?.let { "https://music.youtube.com/watch?v=${it.id}" }
+    return status.copy(sourceUrl = status.sourceUrl ?: sourceUrl, recordingUrl = link, recording = recording)
+}
 
 /** Generic source host: discover providers, validate declared features, retain metadata and queue downloads. */
 internal class MusicSourceController(private val context: Context, private val scope: CoroutineScope,
@@ -48,7 +56,7 @@ internal class MusicSourceController(private val context: Context, private val s
         val result = if ("accounts" in requireNotNull(plugin.manifest.musicSource).capabilities)
             MusicSourceClient.call(context, plugin, "accounts") else JSONObject().put("connected", true).put("revision", "public")
         result.optString("revision").takeIf { it.isNotBlank() }?.let { revision -> withContext(Dispatchers.IO) {
-            if (store.acceptAccount(plugin.manifest.id, revision)) SourceStreams.get(context).invalidate()
+            if (store.acceptAccount(plugin.manifest.id, revision, result.optString("playbackRevision"))) SourceStreams.get(context).invalidate()
         } }
         result.optString("playbackRevision").takeIf { it.isNotBlank() }?.let { revision ->
             val previous = playbackRevisions.put(plugin.manifest.id, revision)
@@ -135,7 +143,6 @@ internal class MusicSourceController(private val context: Context, private val s
         SourceSearchPage(pages.flatMap { it.tracks }, pages.flatMap { it.collections },
             pages.flatMap { it.nextOffsets.entries }.associate { it.toPair() }, pages.flatMap { it.notices })
     }
-    fun prepare(tracks: List<Track>) = SourceStreams.get(context).prepare(tracks)
     fun unify(tracks: List<Track>): List<Track> = store.unify(tracks)
     fun updateDeviceLibrary(tracks: List<Track>) = store.updateDeviceLibrary(tracks)
     fun refreshLocal(track: Track): Track = store.refreshLocal(track)
@@ -193,23 +200,33 @@ internal class MusicSourceController(private val context: Context, private val s
     }
     suspend fun track(id: String, item: JSONObject): Track = withContext(Dispatchers.IO) { store.track(provider(id).manifest, item) }
     fun storedTrack(id: String): Track? = store.lookup(id)
+    suspend fun cachedStatus(track: Track): SourceTrackStatus? = withContext(Dispatchers.IO) {
+        if (track.providerId == null) null else sourceStatusWithCachedRecording(null, store.cachedRecording(track.id), track.shareUrl)
+    }
     /** Link and playback-cache state for song properties; never returns credentials or signed audio URLs. */
     suspend fun status(track: Track): SourceTrackStatus? = withContext(Dispatchers.IO) {
         val id = track.providerId ?: return@withContext null
-        val item = track.sourcePayload?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return@withContext null
-        val sourceId = track.sourceId ?: return@withContext null
-        val plugin = runCatching { provider(id) }.getOrNull() ?: return@withContext null
-        if ("catalog.lookup" !in requireNotNull(plugin.manifest.musicSource).capabilities) return@withContext null
+        val cached = store.cachedRecording(track.id)
+        val item = track.sourcePayload?.let { runCatching { JSONObject(it) }.getOrNull() }
+            ?: return@withContext sourceStatusWithCachedRecording(null, cached, track.shareUrl)
+        val sourceId = track.sourceId ?: return@withContext sourceStatusWithCachedRecording(null, cached, track.shareUrl)
+        val plugin = runCatching { provider(id) }.getOrNull()
+            ?: return@withContext sourceStatusWithCachedRecording(null, cached, track.shareUrl)
+        if ("catalog.lookup" !in requireNotNull(plugin.manifest.musicSource).capabilities)
+            return@withContext sourceStatusWithCachedRecording(null, cached, track.shareUrl)
         val result = try {
             MusicSourceClient.call(context, plugin, "lookup",
                 JSONObject().put("id", sourceId).put("statusOnly", true).put("item", item))
-        } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { return@withContext null }
-        val status = result.optJSONObject("sourceStatus") ?: return@withContext null
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { return@withContext sourceStatusWithCachedRecording(null, cached, track.shareUrl) }
+        val status = result.optJSONObject("sourceStatus")
+            ?: return@withContext sourceStatusWithCachedRecording(null, cached, track.shareUrl)
         val recording = status.optJSONObject("recording")
-        SourceTrackStatus(status.optString("state"), status.optBoolean("verified"), status.optLong("retryAt"),
+        sourceStatusWithCachedRecording(SourceTrackStatus(status.optString("state"), status.optBoolean("verified"), status.optLong("retryAt"),
             status.optString("spotify").takeIf { it.startsWith("https://") },
             status.optString("youtube").takeIf { it.startsWith("https://") },
-            recording?.let { SourceRecording(it.optString("title"), it.optString("artist"), it.optString("album"), it.optLong("durationMs")) })
+            recording?.let { SourceRecording(it.optString("id"), it.optString("title"), it.optString("artist"), it.optString("album"), it.optLong("durationMs")) }),
+            cached, track.shareUrl)
     }
     /** Cached playback bytes for one source song, separate from user-requested offline downloads. */
     suspend fun cachedBytes(track: Track): Long = withContext(Dispatchers.IO) {
