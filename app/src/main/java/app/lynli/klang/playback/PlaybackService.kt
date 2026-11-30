@@ -128,7 +128,7 @@ class PlaybackService : MediaSessionService() {
             androidx.media3.exoplayer.source.DefaultMediaSourceFactory(musicSourceDataSource(this))
                 .setLoadErrorHandlingPolicy(object : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(3) {
                     override fun getRetryDelayMsFor(info: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo): Long {
-                        if (info.exception is SourceEncodingChanged || info.errorCount > 3) return C.TIME_UNSET
+                        if (info.exception.needsSourceAction() || info.exception is SourceEncodingChanged || info.errorCount > 3) return C.TIME_UNSET
                         return super.getRetryDelayMsFor(info)
                     }
                 })).build().apply {
@@ -161,6 +161,7 @@ class PlaybackService : MediaSessionService() {
             }
             override fun onPlayerError(error: PlaybackException) {
                 val id = player.currentMediaItem?.mediaId
+                if (error.needsSourceAction()) return
                 if (recovery.discardBadCache(id, player.playWhenReady, error.errorCode)) {
                     val failed = requireNotNull(id)
                     lifecycleScope.launch {
@@ -322,3 +323,6 @@ class PlaybackService : MediaSessionService() {
         super.onDestroy()
     }
 }
+
+private fun Throwable.needsSourceAction(): Boolean = generateSequence(this) { it.cause }
+    .filterIsInstance<app.lynli.klang.plugins.SourceServiceException>().any { !it.retryable }
