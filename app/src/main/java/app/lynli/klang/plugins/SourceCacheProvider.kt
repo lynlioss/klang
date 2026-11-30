@@ -23,6 +23,7 @@ class SourceCacheProvider : ContentProvider() {
         if (method == "cache.clear") {
             SourceStreams.get(context).invalidate()
             cache.clear(provider)
+            SourceMediaStore.get(context).forgetPlayback(provider)
         } else require(method == "cache.stats") { "Unsupported source cache operation." }
         val stats = cache.stats(provider)
         return Bundle().apply {

@@ -6,7 +6,17 @@ import androidx.media3.common.PlaybackException
 internal class SourcePlaybackRecovery {
     private var identity: String? = null
     private var attempts = 0
-    fun song(id: String?) { if (identity != id) { identity = id; attempts = 0 } }
+    private var retriedCache = false
+    fun song(id: String?) { if (identity != id) { identity = id; attempts = 0; retriedCache = false } }
+
+    fun discardBadCache(id: String?, playing: Boolean, errorCode: Int): Boolean {
+        song(id)
+        if (!playing || retriedCache || id?.startsWith("klang-source:") != true ||
+            errorCode !in setOf(PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED)) return false
+        retriedCache = true
+        return true
+    }
     fun stable() { attempts = 0 }
     fun retry(id: String?, playWhenReady: Boolean, errorCode: Int): Long? {
         song(id)

@@ -7,6 +7,14 @@ import org.junit.Test
 class SourcePlaybackRecoveryTest {
     private val song = "klang-source://spotify/song"
     private val networkError = PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+    @Test fun malformedCachedAudioCanBeDiscardedOncePerSong() {
+        val recovery = SourcePlaybackRecovery()
+        val error = PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
+        assertFalse(recovery.discardBadCache(song, false, error))
+        assertTrue(recovery.discardBadCache(song, true, error))
+        assertFalse(recovery.discardBadCache(song, true, error))
+        assertTrue(recovery.discardBadCache("klang-source://spotify/next", true, error))
+    }
     @Test fun retriesAreBoundedAndPausedDeviceOrDecoderFailuresAreLeftAlone() {
         val recovery = SourcePlaybackRecovery()
         assertNull(recovery.retry(song, false, networkError))

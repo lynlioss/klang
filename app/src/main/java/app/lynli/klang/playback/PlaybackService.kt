@@ -161,6 +161,22 @@ class PlaybackService : MediaSessionService() {
             }
             override fun onPlayerError(error: PlaybackException) {
                 val id = player.currentMediaItem?.mediaId
+                if (recovery.discardBadCache(id, player.playWhenReady, error.errorCode)) {
+                    val failed = requireNotNull(id)
+                    lifecycleScope.launch {
+                        val removed = withContext(Dispatchers.IO) {
+                            val key = app.lynli.klang.plugins.SourceMediaStore.get(this@PlaybackService).playbackCacheKey(failed)
+                            val cache = SourceAudioCache.get(this@PlaybackService)
+                            if (key == null || !cache.hasBytes(key)) false else {
+                                cache.discard(key)
+                                true
+                            }
+                        }
+                        if (removed && player.currentMediaItem?.mediaId == failed && player.playWhenReady)
+                            scheduleRecovery(failed, 0)
+                    }
+                    return
+                }
                 recovery.retry(id, player.playWhenReady, error.errorCode)?.let { delay ->
                     scheduleRecovery(requireNotNull(id), delay)
                 }

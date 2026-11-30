@@ -96,15 +96,10 @@ internal class SourceMediaStore(private val context: Context) {
         val json = providerItem(item).put("providerId", plugin.id).put("badge", spec.badge).put("linkLabel", spec.linkLabel)
         val previous = read(key)
         previous?.optString("offlineUri")?.takeIf { it.isNotBlank() }?.let { json.put("offlineUri", it) }
-        if (previous?.optString("_klangPlaybackPluginVersion")?.let { it.isNotBlank() && it != plugin.version } == true) {
-            json.remove("_klangPlaybackCacheKey")
-            json.remove("_klangPlaybackCacheScope")
-            json.remove("_klangRecording")
-        } else {
-            listOf("_klangPlaybackCacheKey", "_klangPlaybackCacheScope", "_klangRecording")
-                .forEach { name -> if (previous?.has(name) == true) json.put(name, previous.get(name)) }
-        }
-        json.put("_klangPlaybackPluginVersion", plugin.version)
+        // Keep the version that produced these bytes. A complete copy can still play after
+        // a plugin update; the loader checks the newly resolved representation on every hole.
+        listOf("_klangPlaybackCacheKey", "_klangPlaybackCacheScope", "_klangPlaybackPluginVersion", "_klangRecording")
+            .forEach { name -> if (previous?.has(name) == true) json.put(name, previous.get(name)) }
         if (!json.has("added")) previous?.optLong("added")?.let { json.put("added", it) }
         write(key, json)
         return toTrack(key, json)
@@ -209,6 +204,10 @@ internal class SourceMediaStore(private val context: Context) {
             try { output.write(item.toString().toByteArray()); target.finishWrite(output) }
             catch (_: Exception) { target.failWrite(output) }
         }
+    }
+    @Synchronized fun forgetPlayback(providerId: String) {
+        clearPlaybackMetadata(providerId)
+        memory.evictAll()
     }
     fun accountRevision(providerId: String): String? = read("account:$providerId")?.optString("revision")
 

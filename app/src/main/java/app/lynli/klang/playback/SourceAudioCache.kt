@@ -59,6 +59,7 @@ internal class SourceAudioCache private constructor(private val context: Context
         val provider = java.net.URI(id).rawAuthority ?: return
         cache.applyContentMetadataMutations(key, ContentMetadataMutations().set("klang.provider", provider).set("klang.track", id))
     }
+    fun discard(key: String) = cache.removeResource(key)
     fun hasBytes(key: String): Boolean = cache.getCachedSpans(key).isNotEmpty()
     fun stats(provider: String): org.json.JSONObject {
         val keys = cache.keys.filter { cache.getContentMetadata(it).get("klang.provider", "") == provider }

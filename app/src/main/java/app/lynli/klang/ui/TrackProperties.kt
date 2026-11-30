@@ -62,13 +62,18 @@ internal fun TrackPropertiesSheet(track: Track, state: MusicState, model: MusicV
         sourceStatus = try { model.musicSources.cachedStatus(track) }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { null }
-        sourceStatus = try { model.musicSources.status(track) ?: sourceStatus }
-        catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { sourceStatus }
-        coverage = try { model.musicSources.audioCoverage(track) }
-        catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { AudioCoverage() }
-        readingSource = false
+        do {
+            sourceStatus = try { model.musicSources.status(track) ?: sourceStatus }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { sourceStatus }
+            coverage = try { model.musicSources.audioCoverage(track) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { coverage }
+            readingSource = false
+            val pending = sourceStatus?.state in setOf("queued", "matching", "waiting")
+            if (!pending) break
+            kotlinx.coroutines.delay(5_000)
+        } while (true)
     }
     val playlistNames = remember(state.playlists, track.id) {
         state.playlists.filter { playlist -> track.identities.any { it in playlist.trackIds } }.map { it.name }
