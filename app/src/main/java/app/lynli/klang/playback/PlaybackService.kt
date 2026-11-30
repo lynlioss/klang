@@ -182,9 +182,13 @@ class PlaybackService : MediaSessionService() {
                     if (player.playbackState == Player.STATE_BUFFERING) trace.markOnce("Player buffering")
                     if (player.playbackState == Player.STATE_READY) trace.markOnce("Player ready")
                     if (player.isPlaying) {
-                        val format = player.audioFormat
-                        format?.sampleMimeType?.takeIf { it.matches(Regex("audio/[a-zA-Z0-9.+_-]{1,40}")) }
-                            ?.let { trace.mark("Audio decoder format", it) }
+                        val audio = player.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+                        if (audio != null) {
+                            val selected = (0 until audio.length).firstOrNull(audio::isTrackSelected)
+                            selected?.let { audio.getTrackFormat(it).sampleMimeType }
+                                ?.takeIf { it.matches(Regex("audio/[a-zA-Z0-9.+_-]{1,40}")) }
+                                ?.let { trace.mark("Audio decoder format", it) }
+                        }
                         trace.finish("Playback started")
                     } else if (events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED) && !player.playWhenReady) {
                         trace.finish("Playback paused")
