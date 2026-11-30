@@ -128,7 +128,7 @@ class PlaybackService : MediaSessionService() {
             androidx.media3.exoplayer.source.DefaultMediaSourceFactory(musicSourceDataSource(this))
                 .setLoadErrorHandlingPolicy(object : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(3) {
                     override fun getRetryDelayMsFor(info: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo): Long {
-                        if (info.errorCount > 3) return C.TIME_UNSET
+                        if (info.exception is SourceEncodingChanged || info.errorCount > 3) return C.TIME_UNSET
                         return super.getRetryDelayMsFor(info)
                     }
                 })).build().apply {

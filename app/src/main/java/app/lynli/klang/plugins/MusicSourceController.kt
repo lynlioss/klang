@@ -1,6 +1,7 @@
 package app.lynli.klang.plugins
 
 import android.content.Context
+import app.lynli.klang.playback.SourceAudioCache
 import app.lynli.klang.data.MusicRepository
 import app.lynli.klang.data.Track
 import app.lynli.klang.importing.*
@@ -21,6 +22,8 @@ internal data class SourceTrackStatus(val state: String, val verified: Boolean, 
 internal fun sourceStatusWithCachedRecording(status: SourceTrackStatus?, cached: SourceRecording?, sourceUrl: String?): SourceTrackStatus? {
     if (status == null) return cached?.let { SourceTrackStatus("linked", true, 0, sourceUrl,
         "https://music.youtube.com/watch?v=${it.id}", it) }
+    if (status.recordingUrl == null && status.recording == null && cached != null)
+        return sourceStatusWithCachedRecording(null, cached, status.sourceUrl ?: sourceUrl)
     val recording = status.recording ?: cached
     val link = status.recordingUrl ?: recording?.let { "https://music.youtube.com/watch?v=${it.id}" }
     return status.copy(sourceUrl = status.sourceUrl ?: sourceUrl, recordingUrl = link, recording = recording)
@@ -229,8 +232,8 @@ internal class MusicSourceController(private val context: Context, private val s
             cached, track.shareUrl)
     }
     /** Cached playback bytes for one source song, separate from user-requested offline downloads. */
-    suspend fun cachedBytes(track: Track): Long = withContext(Dispatchers.IO) {
-        if (track.providerId == null) 0L else app.lynli.klang.playback.SourceAudioCache.get(context).trackBytes(track.id)
+    suspend fun audioCoverage(track: Track) = withContext(Dispatchers.IO) {
+        SourceAudioCache.get(context).coverage(store.playbackCacheKey(track.id))
     }
     fun accountRevision(id: String): String? = store.accountRevision(id)
     fun settings(id: String) {

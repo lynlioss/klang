@@ -6,6 +6,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      spotify_ref:
+        description: Spotify Sync commit or tag for an optional live Android playback test
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -39,3 +44,51 @@ jobs:
         run: |
           python3 scripts/verify-apk.py app/build/outputs/apk/debug/app-debug.apk
           python3 scripts/verify-import-packaging.py app/build/outputs/apk/debug/app-debug.apk
+
+  spotify-playback:
+    if: github.event_name == 'workflow_dispatch' && inputs.spotify_ref != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: lynlioss/klang-spotify
+          ref: ${{ inputs.spotify_ref }}
+          path: spotify-plugin
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-37.2 build-tools;37.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build host, test and x86_64 plugin
+        run: |
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+          ./spotify-plugin/gradlew -p spotify-plugin :plugin:assembleDebug -PruntimeAbi=x86_64
+      - name: Enable emulator acceleration
+        run: sudo chmod 666 /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          arch: x86_64
+          target: google_apis
+          script: |
+            adb install spotify-plugin/plugin/build/outputs/apk/debug/plugin-debug.apk
+            adb install app/build/outputs/apk/debug/app-debug.apk
+            adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            adb shell am instrument -w -e spotifyLive true -e class app.lynli.klang.playback.SpotifyStreamingTest io.github.lynlioss.klang.test/androidx.test.runner.AndroidJUnitRunner | tee playback-result.txt
+            adb logcat -d -s KlangStreamTest:I KlangPython:I KlangSpotifyPlayback:I
+            grep -F 'OK (1 test)' playback-result.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: spotify-playback-test
+          path: |
+            playback-result.txt
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            spotify-plugin/plugin/build/outputs/apk/debug/plugin-debug.apk
+          retention-days: 3

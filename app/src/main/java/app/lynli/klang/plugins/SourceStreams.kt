@@ -16,6 +16,8 @@ internal class SourceStreams private constructor(private val context: Context) {
     private val accounts = mutableMapOf<String, Pair<Long, JSONObject>>()
     private val accountLock = Mutex()
     private val rejected = mutableSetOf<String>()
+    @Volatile private var playbackFailure: Pair<String, String>? = null
+    fun failureFor(identity: String?) = playbackFailure?.takeIf { it.first == identity }?.second
     private var installed: Pair<Long, List<InstalledPlugin>>? = null
 
     private fun provider(id: String): InstalledPlugin {
@@ -42,13 +44,18 @@ internal class SourceStreams private constructor(private val context: Context) {
         }
         val key = "$identity|${plugin.manifest.version}|$revision|$playbackRevision"
         // Playback never joins a speculative request the source may shed; prepared URLs still share the audio key.
-        val result = requests.get(if (playback) "$key|playback" else key) {
+        val result = requests.get(key, playback) {
             val refresh = synchronized(this) { identity in rejected }
             val args = JSONObject().put("item", withContext(Dispatchers.IO) { store.item(identity) })
                 // The source may shed speculative prefetch at capacity; playback must never be dropped.
                 .put("playback", playback)
             if (refresh) args.put("refresh", true)
-            val stream = MusicSourceClient.call(context, plugin, "stream.resolve", args)
+            val stream = try {
+                MusicSourceClient.call(context, plugin, "stream.resolve", args)
+            } catch (error: SourceServiceException) {
+                if (playback) playbackFailure = identity to error.message.orEmpty()
+                throw error
+            }
             MusicSourceProtocol.stream(stream)
             stream.put("_klangCacheKey", sourceAudioKey(key, stream))
             synchronized(this) { rejected.remove(identity) }
@@ -58,6 +65,7 @@ internal class SourceStreams private constructor(private val context: Context) {
             store.rememberPlayback(identity, result.optString("_klangCacheKey"), key, plugin.manifest.version,
                 result.optJSONObject("recordingMetadata"))
         }
+        if (playback) playbackFailure = null
         return JSONObject(result.toString())
     }
     fun prepareIdentities(ids: List<String>) {
@@ -82,7 +90,7 @@ internal class SourceStreams private constructor(private val context: Context) {
         accounts[id] = System.currentTimeMillis() to JSONObject(account.toString())
     }
     @Synchronized fun invalidate() {
-        requests.invalidate(); preparation.clear(); accounts.clear(); rejected.clear(); installed = null
+        requests.invalidate(); preparation.clear(); accounts.clear(); rejected.clear(); installed = null; playbackFailure = null
         app.lynli.klang.playback.SourceAudioCache.get(context).invalidate()
     }
     companion object {

@@ -11,20 +11,22 @@ internal class StreamRequests<T>(private val scope: CoroutineScope, capacity: In
     private val cache = StreamCache<T>(capacity)
     private val pending = mutableMapOf<String, Pending<T>>()
 
-    suspend fun get(key: String, load: suspend () -> PreparedStream<T>): T {
+    suspend fun get(key: String, playback: Boolean = false, load: suspend () -> PreparedStream<T>): T {
+        // Share completed URLs across callers. Foreground playback can outlive a shed prefetch.
+        val pendingKey = if (playback) "$key|playback" else key
         val request: Pending<T>
         synchronized(this) {
             cache.get(key, now())?.let { return it }
-            request = pending[key] ?: run {
+            request = pending[pendingKey] ?: run {
                 lateinit var created: Pending<T>
                 created = Pending(scope.async(start = CoroutineStart.LAZY) {
                     val stream = load()
                     synchronized(this@StreamRequests) {
-                        if (pending[key] === created) cache.put(key, stream.value, stream.expiresAt)
+                        if (pending[pendingKey] === created) cache.put(key, stream.value, stream.expiresAt)
                     }
                     stream.value
                 })
-                pending[key] = created
+                pending[pendingKey] = created
                 created
             }
             request.waiters++
@@ -33,7 +35,7 @@ internal class StreamRequests<T>(private val scope: CoroutineScope, capacity: In
         try { return request.work.await() }
         finally { synchronized(this) {
             if (--request.waiters == 0) {
-                if (pending[key] === request) pending.remove(key)
+                if (pending[pendingKey] === request) pending.remove(pendingKey)
                 if (request.work.isActive) request.work.cancel()
             }
         } }

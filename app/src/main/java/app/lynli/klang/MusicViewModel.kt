@@ -163,8 +163,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             syncPlayer()
         }
         override fun onPlayerError(error: PlaybackException) {
-            android.util.Log.e("KlangPlayback", "Playback failed: ${error.errorCodeName}", error)
-            message("Playback failed (${error.errorCodeName}). Try playing again.")
+            android.util.Log.e("KlangPlayback", "Playback failed: ${error.errorCodeName}")
+            val detail = SourceStreams.get(getApplication()).failureFor(controller?.currentMediaItem?.mediaId)
+            message(detail ?: "Playback failed (${error.errorCodeName}). Try playing again.")
         }
     }
     init {

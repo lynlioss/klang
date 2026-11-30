@@ -6,8 +6,6 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.*
-import app.lynli.klang.plugins.MusicSourceProtocol
-import app.lynli.klang.plugins.SourceStreams
 import app.lynli.klang.plugins.StreamPreparation
 import app.lynli.klang.plugins.SourceMediaStore
 import kotlinx.coroutines.*
@@ -25,9 +23,7 @@ internal class SourceAudioCache private constructor(private val context: Context
         }
     }
     private val preparation = StreamPreparation(scope, { prefetch(it) }, concurrency = 1, capacity = 4)
-    private val prepared = linkedSetOf<String>()
     private val recent = mutableMapOf<String, Long>()
-    private val readers = mutableMapOf<String, DataSource>()
     private var generation = 0L
 
     fun factory(upstream: DataSource.Factory): CacheDataSource.Factory = CacheDataSource.Factory()
@@ -48,48 +44,43 @@ internal class SourceAudioCache private constructor(private val context: Context
     private suspend fun prefetch(id: String) {
         if (SourceMediaStore.get(context).offlineUri(id) != null) return
         val captured = synchronized(this) { generation }
-        val result = SourceStreams.get(context).resolve(id)
-        val (url, headers) = MusicSourceProtocol.stream(result)
-        val key = result.getString("_klangCacheKey")
-        register(id, key)
-        if (!cache.isCached(key, 0, PREFIX_BYTES)) {
-            val spec = DataSpec.Builder().setUri(url).setKey(key).setHttpRequestHeaders(headers).setLength(PREFIX_BYTES).build()
-            val reader = factory(sourceFactory(context, cacheAudio = false)).createDataSource()
-            synchronized(this) { readers[id] = reader }
-            try { runInterruptible { cacheAudioPrefix({ reader.open(spec) }, reader::read, reader::close, PREFIX_BYTES) } }
-            finally { synchronized(this) { readers.remove(id) } }
+        val store = SourceMediaStore.get(context)
+        val savedKey = store.playbackCacheKey(id)
+        if (savedKey == null || !cache.isCached(savedKey, 0, PREFIX_BYTES)) {
+            val spec = DataSpec.Builder().setUri(id).setLength(PREFIX_BYTES).build()
+            val reader = musicSourceDataSource(context, playback = false).createDataSource()
+            runInterruptible { cacheAudioPrefix({ reader.open(spec) }, reader::read, reader::close, PREFIX_BYTES) }
         }
         synchronized(this) {
-            if (captured == generation) { prepared.add(key); recent[id] = System.currentTimeMillis() }
-            while (prepared.size > 128) prepared.remove(prepared.first())
+            if (captured == generation) recent[id] = System.currentTimeMillis()
         }
     }
     fun register(id: String, key: String) {
         val provider = java.net.URI(id).rawAuthority ?: return
         cache.applyContentMetadataMutations(key, ContentMetadataMutations().set("klang.provider", provider).set("klang.track", id))
     }
-    fun hasCachedPrefix(key: String): Boolean = cache.isCached(key, 0, 1)
+    fun hasBytes(key: String): Boolean = cache.getCachedSpans(key).isNotEmpty()
     fun stats(provider: String): org.json.JSONObject {
         val keys = cache.keys.filter { cache.getContentMetadata(it).get("klang.provider", "") == provider }
         val populated = keys.filter { cache.getCachedSpans(it).isNotEmpty() }
         return org.json.JSONObject().put("bytes", populated.sumOf { key -> cache.getCachedSpans(key).sumOf { it.length } })
             .put("songs", populated.mapNotNull { cache.getContentMetadata(it).get("klang.track", "") }.filter(String::isNotBlank).distinct().size)
     }
-    /** Cached playback bytes for one song, keyed by the metadata written when its stream was prepared. */
-    fun trackBytes(id: String): Long = cache.keys
-        .filter { cache.getContentMetadata(it).get("klang.track", "") == id }
-        .sumOf { key -> cache.getCachedSpans(key).sumOf { it.length } }
+    fun coverage(key: String?): AudioCoverage {
+        if (key == null) return AudioCoverage()
+        val bytes = cache.getCachedSpans(key).sumOf { it.length }
+        val length = ContentMetadata.getContentLength(cache.getContentMetadata(key))
+        return AudioCoverage(bytes, length > 0 && cache.isCached(key, 0, length))
+    }
     fun clear(provider: String) {
         invalidate()
         cache.keys.filter { cache.getContentMetadata(it).get("klang.provider", "") == provider }.forEach(cache::removeResource)
     }
     @Synchronized fun cancelPreparation() {
         preparation.pause(true)
-        val opened = readers.values.toList()
-        scope.launch { opened.forEach { runCatching { it.close() } } }
     }
 
-    @Synchronized fun invalidate() { generation++; prepared.clear(); recent.clear(); preparation.clear(); cancelPreparation() }
+    @Synchronized fun invalidate() { generation++; recent.clear(); preparation.clear(); cancelPreparation() }
 
     companion object {
         private const val PREFIX_BYTES = 192L * 1024
@@ -112,3 +103,5 @@ internal fun cacheAudioPrefix(open: () -> Unit, read: (ByteArray, Int, Int) -> I
         }
     } finally { close() }
 }
+
+internal data class AudioCoverage(val bytes: Long = 0, val complete: Boolean = false)

@@ -7,6 +7,8 @@ import org.json.JSONObject
 import java.util.UUID
 
 /** API 1 source RPC. Each request is bound to the installed service UID and a random token. */
+internal class SourceServiceException(message: String) : java.io.IOException(message)
+
 internal object MusicSourceClient {
     const val CALL = 20
     suspend fun call(context: Context, plugin: InstalledPlugin, operation: String,
@@ -26,7 +28,7 @@ internal object MusicSourceClient {
                     incoming?.close(); return
                 }
                 when (message.what) {
-                    12 -> result.completeExceptionally(IllegalStateException(message.data.getString("json")?.take(500) ?: "Source request failed"))
+                    12 -> result.completeExceptionally(SourceServiceException(message.data.getString("json")?.take(500) ?: "Source request failed"))
                     10 -> if (incoming != null) {
                         reading = true
                         pipe = incoming

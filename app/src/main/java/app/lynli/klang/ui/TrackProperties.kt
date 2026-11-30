@@ -33,6 +33,7 @@ import app.lynli.klang.MusicViewModel
 import app.lynli.klang.R
 import app.lynli.klang.data.Track
 import app.lynli.klang.data.TrackDetails
+import app.lynli.klang.playback.AudioCoverage
 import app.lynli.klang.plugins.SourceTrackStatus
 import java.text.NumberFormat
 import kotlinx.coroutines.CancellationException
@@ -54,7 +55,7 @@ internal fun TrackPropertiesSheet(track: Track, state: MusicState, model: MusicV
         readingDetails = false
     }
     var sourceStatus by remember(track.id) { mutableStateOf<SourceTrackStatus?>(null) }
-    var cachedBytes by remember(track.id) { mutableStateOf(0L) }
+    var coverage by remember(track.id) { mutableStateOf(AudioCoverage()) }
     var readingSource by remember(track.id) { mutableStateOf(track.providerId != null && !track.offline) }
     LaunchedEffect(track.id) {
         if (track.providerId == null) return@LaunchedEffect
@@ -64,9 +65,9 @@ internal fun TrackPropertiesSheet(track: Track, state: MusicState, model: MusicV
         sourceStatus = try { model.musicSources.status(track) ?: sourceStatus }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { sourceStatus }
-        cachedBytes = try { model.musicSources.cachedBytes(track) }
+        coverage = try { model.musicSources.audioCoverage(track) }
         catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { 0L }
+        catch (_: Exception) { AudioCoverage() }
         readingSource = false
     }
     val playlistNames = remember(state.playlists, track.id) {
@@ -133,7 +134,7 @@ internal fun TrackPropertiesSheet(track: Track, state: MusicState, model: MusicV
                         PropertyList(track, details)
                         Spacer(Modifier.height(16.dp))
                         if (track.providerId != null && !track.offline) {
-                            SourceProperties(track, sourceStatus, cachedBytes, readingSource)
+                            SourceProperties(track, sourceStatus, coverage, readingSource)
                         } else {
                             LocationTile(details?.location, readingDetails)
                         }
@@ -226,7 +227,7 @@ private fun PropertyList(track: Track, details: TrackDetails?) {
  * matched YouTube Music recording. Downloading a song replaces this with its file location.
  */
 @Composable
-private fun SourceProperties(track: Track, status: SourceTrackStatus?, cachedBytes: Long, reading: Boolean) {
+private fun SourceProperties(track: Track, status: SourceTrackStatus?, coverage: AudioCoverage, reading: Boolean) {
     val colors = MaterialTheme.colorScheme
     val uriHandler = LocalUriHandler.current
     val sourceUrl = status?.sourceUrl ?: track.shareUrl
@@ -235,13 +236,12 @@ private fun SourceProperties(track: Track, status: SourceTrackStatus?, cachedByt
         listOf(recording.title, recording.artist).filter { it.isNotBlank() }.joinToString(" · ")
     }?.takeIf { it.isNotBlank() }
     val rows = listOf(
-        SourcePropertyRow(Icons.Rounded.OfflineBolt, "Playback cache", cacheValue(cachedBytes),
-            if (reading) "Reading playback details…" else statusText(status)),
+        SourcePropertyRow(Icons.Rounded.OfflineBolt, "Playback cache", if (reading) "Checking…" else cacheValue(coverage)),
         SourcePropertyRow(Icons.Rounded.OpenInNew, "${track.sourceLabel} link",
             if (sourceUrl != null) "Open" else "Unavailable"),
         SourcePropertyRow(Icons.Rounded.Headphones, "YouTube Music link",
             if (recordingUrl != null) "Open" else linkValue(status, reading),
-            if (recordingUrl != null) recordingLabel else null),
+            if (recordingUrl != null) recordingLabel else statusText(status)),
     )
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // Klang design choice: stack values when scaled text would crowd the two text columns.
@@ -278,7 +278,11 @@ private fun SourceProperties(track: Track, status: SourceTrackStatus?, cachedByt
 private data class SourcePropertyRow(val icon: ImageVector, val label: String, val value: String,
     val support: String? = null)
 
-private fun cacheValue(bytes: Long): String = if (bytes > 0) "${formatSize(bytes)} cached" else "Not cached yet"
+private fun cacheValue(coverage: AudioCoverage): String = when {
+    coverage.complete -> "Full song · ${formatSize(coverage.bytes)}"
+    coverage.bytes > 0 -> "Buffered · ${formatSize(coverage.bytes)}"
+    else -> "No audio buffered"
+}
 
 private fun linkValue(status: SourceTrackStatus?, reading: Boolean): String = when {
     reading -> "Checking…"

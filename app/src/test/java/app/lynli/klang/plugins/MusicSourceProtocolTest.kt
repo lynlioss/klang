@@ -18,7 +18,7 @@ class MusicSourceProtocolTest {
         val cached = SourceRecording("abcdefghijk", "Song", "Artist", "Album", 210_000)
         val remote = SourceTrackStatus("none", false, 0, null, null, null)
         val status = sourceStatusWithCachedRecording(remote, cached, null)
-        assertEquals("none", status?.state)
+        assertEquals("linked", status?.state)
         assertEquals("https://music.youtube.com/watch?v=abcdefghijk", status?.recordingUrl)
         assertEquals("Artist", status?.recording?.artist)
     }

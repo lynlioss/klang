@@ -5,6 +5,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StreamRequestsTest {
+    @Test fun playbackReusesACompletedPrefetch() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val requests = StreamRequests<String>(scope, now = { 0 })
+            requests.get("song") { PreparedStream("prepared", 100_000) }
+            assertEquals("prepared", requests.get("song", playback = true) { error("Unexpected second resolve") })
+        } finally { scope.cancel() }
+    }
+
     @Test fun cancellingPreparationDoesNotCancelPlaybackAndRepeatedPlaysUseCache() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try { withTimeout(5_000) {
@@ -13,9 +22,9 @@ class StreamRequestsTest {
             val response = CompletableDeferred<String>()
             var calls = 0
             val load: suspend () -> PreparedStream<String> = { calls++; opened.complete(Unit); PreparedStream(response.await(), 100_000) }
-            val preparation = async(start = CoroutineStart.UNDISPATCHED) { streams.get("song", load) }
+            val preparation = async(start = CoroutineStart.UNDISPATCHED) { streams.get("song", load = load) }
             opened.await()
-            val playback = async(start = CoroutineStart.UNDISPATCHED) { streams.get("song", load) }
+            val playback = async(start = CoroutineStart.UNDISPATCHED) { streams.get("song", load = load) }
             preparation.cancelAndJoin()
             assertTrue(playback.isActive)
             response.complete("audio")
