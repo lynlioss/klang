@@ -112,6 +112,8 @@ fun KlangApp(state: MusicState, model: MusicViewModel, onPermission: () -> Unit,
     var expanded by rememberSaveable { mutableStateOf(false) }
     val snack = remember { SnackbarHostState() }
     val pluginCatalog by model.pluginCatalog.collectAsStateWithLifecycle()
+    val diagnosticsTrack by model.diagnosticsTrack.collectAsStateWithLifecycle()
+    if (state.developerMode) diagnosticsTrack?.let { PlaybackDiagnosticsDialog(it, model) }
     val holder = rememberSaveableStateHolder()
     LaunchedEffect(state.message) { state.message?.let { snack.showSnackbar(it); model.clearMessage() } }
     LaunchedEffect(pluginCatalog.updates.keys.toSet(), pluginCatalog.checking, pluginCatalog.updateNoticeDismissed) {
@@ -593,6 +595,7 @@ internal fun TrackRow(track: Track, state: MusicState, model: MusicViewModel, pl
                         enabled = !track.offline, onClick = { menu = false; model.musicSources.download(listOf(track)) },
                         leadingIcon = { Icon(if (track.offline) Icons.Rounded.Check else Icons.Rounded.Download, null) })
                     extraActions { menu = false }
+                    if (state.developerMode) PlaybackDiagnosticsMenuItem(track, model) { menu = false }
                     DropdownMenuItem(text = { Text("Properties") }, onClick = { menu = false; properties = true },
                         leadingIcon = { Icon(Icons.Rounded.Info, null) })
                 }
@@ -705,6 +708,7 @@ private fun PlayerContent(state: MusicState, model: MusicViewModel, close: () ->
                                         HorizontalDivider(Modifier.padding(vertical = 4.dp))
                                         DropdownMenuItem(text = { Text("Properties") }, onClick = { overflow = false; props = true },
                                             leadingIcon = { Icon(Icons.Rounded.Info, null) })
+                                        if (state.developerMode) PlaybackDiagnosticsMenuItem(track, model) { overflow = false }
                                         DropdownMenuItem(text = { Text("Go to artist") },
                                             enabled = track.artist != "Unknown artist" && track.artist.isNotBlank(),
                                             onClick = { overflow = false; onGoToArtist(track) },
@@ -1019,6 +1023,8 @@ private fun SettingsScreen(state: MusicState, model: MusicViewModel, permission:
                 SettingsAction(ImageVector.vectorResource(R.drawable.equalizer), "Equalizer", "Presets and headphone sound", equalizer)
                 SectionHeading("Privacy")
                 AnalyticsSetting(state.analyticsConsent, model::setAnalyticsConsent)
+                SectionHeading("Developer")
+                SettingSwitch("Developer mode", "Show playback timings in each song’s menu", state.developerMode, model::developerMode)
                 SectionHeading("About")
                 Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
                     Column(Modifier.fillMaxWidth().padding(20.dp)) {

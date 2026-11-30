@@ -85,6 +85,7 @@ data class MusicState(
     val onboardingComplete: Boolean = false, val recommendedPluginsSeen: Boolean = true, val notificationPermission: Boolean = false,
     val analyticsConsent: AnalyticsConsent = AnalyticsConsent.NOT_ASKED,
     val analyticsPromptPending: Boolean = false,
+    val developerMode: Boolean = false,
     val update: UpdateInfo? = null, val updateDismissed: Boolean = false, val updating: Boolean = false,
     val downloadProgress: Float = 0f,
 ) {
@@ -121,6 +122,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val mutableState = MutableStateFlow(MusicState(
         onboardingComplete = prefs.getBoolean("onboardingComplete", false),
         analyticsConsent = analytics.consent,
+        developerMode = prefs.getBoolean(app.lynli.klang.playback.DEVELOPER_MODE, false),
         analyticsPromptPending = prefs.getBoolean("analyticsPromptPending", false),
         recommendedPluginsSeen = prefs.getBoolean("recommendedPluginsSeen", prefs.getBoolean("onboardingComplete", false)),
         permission = repository.hasLibraryPermission(), notificationPermission = hasNotificationPermission(),
@@ -131,6 +133,21 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         appIcon = AppIcon.from(prefs.getString("appIcon", null)),
         hiddenIds = prefs.getStringSet("hiddenTracks", emptySet()).orEmpty().toSet()))
     val state = mutableState.asStateFlow()
+    internal val playbackDiagnostics = app.lynli.klang.playback.PlaybackDiagnostics.get(application)
+    private val mutableDiagnosticsTrack = MutableStateFlow<Track?>(null)
+    internal val diagnosticsTrack = mutableDiagnosticsTrack.asStateFlow()
+
+    internal fun showPlaybackDiagnostics(track: Track?) {
+        mutableDiagnosticsTrack.value = track
+    }
+
+    fun developerMode(enabled: Boolean) {
+        prefs.edit().putBoolean(app.lynli.klang.playback.DEVELOPER_MODE, enabled).apply()
+        playbackDiagnostics.setEnabled(enabled)
+        if (!enabled) mutableDiagnosticsTrack.value = null
+        mutableState.update { it.copy(developerMode = enabled) }
+    }
+
     private val mutableAudioDeletion = MutableStateFlow<AudioDeletionState?>(null)
     internal val audioDeletion = mutableAudioDeletion.asStateFlow()
     private val deletedAudioIds = mutableSetOf<String>()
@@ -433,6 +450,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             sourceId?.let { putString(PLAYBACK_SOURCE_KEY, it) }
         }).build())
         val start = collectionPlaybackStart(tracks.size, index, sourceId, shuffled)
+        playbackDiagnostics.begin(tracks[start.index].id, "Song selected")
         SourceStreams.get(getApplication()).buffering(true, tracks[start.index].id)
         player.setMediaItems(tracks.map { it.mediaItem().withPlaybackSource(sourceId) }, start.index, 0)
         player.shuffleModeEnabled = start.shuffle
@@ -480,7 +498,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         else play(tracks, sourceId = sourceId)
     }
     fun togglePlay() {
-        controller?.togglePlayback()
+        controller?.let { player ->
+            if (!player.playWhenReady && player.playbackState in setOf(Player.STATE_IDLE, Player.STATE_BUFFERING))
+                playbackDiagnostics.begin(player.currentMediaItem?.mediaId, "Play pressed")
+            player.togglePlayback()
+        }
     }
     fun next() { controller?.seekToNextMediaItem() }
     fun previous() { controller?.let { if (it.currentPosition > 3000) it.seekTo(0) else it.seekToPreviousMediaItem() } }

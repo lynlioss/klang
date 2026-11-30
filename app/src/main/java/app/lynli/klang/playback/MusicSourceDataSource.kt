@@ -12,6 +12,7 @@ import java.io.IOException
 internal fun musicSourceDataSource(context: Context, playback: Boolean = true): DataSource.Factory {
     val store = SourceMediaStore.get(context)
     val streams = SourceStreams.get(context)
+    val diagnostics = PlaybackDiagnostics.get(context)
     val network = DefaultDataSource.Factory(context, DefaultHttpDataSource.Factory()
         .setConnectTimeoutMs(8_000).setReadTimeoutMs(10_000))
     return DataSource.Factory {
@@ -20,6 +21,7 @@ internal fun musicSourceDataSource(context: Context, playback: Boolean = true): 
             private val listeners = mutableListOf<TransferListener>()
             private var previousIdentity: String? = null
             private var previousKey: String? = null
+            private var trace: PlaybackAttempt? = null
 
             override fun addTransferListener(listener: TransferListener) {
                 listeners += listener
@@ -34,14 +36,24 @@ internal fun musicSourceDataSource(context: Context, playback: Boolean = true): 
             }
 
             override fun open(spec: DataSpec): Long {
-                if (spec.uri.scheme != "klang-source") return open(network, spec)
                 val identity = spec.uri.toString()
-                store.ensureDeviceLibrary()
-                store.offlineUri(identity)?.let { return open(network, spec.withUri(it)) }
+                val attempt = if (playback) diagnostics.loading(identity) else null
+                trace = attempt
+                if (spec.uri.scheme != "klang-source") return attempt.measure("Open media") { open(network, spec) }
+                val local = attempt.measure("Look for downloaded audio") {
+                    store.ensureDeviceLibrary()
+                    store.offlineUri(identity)
+                }
+                if (local != null) return attempt.measure("Open downloaded audio") { open(network, spec.withUri(local)) }
                 val cache = SourceAudioCache.get(context)
                 fun resolve(refresh: Boolean): org.json.JSONObject {
-                    if (refresh) streams.reject(identity)
-                    return try { runBlocking { streams.resolve(identity, playback) } }
+                    if (refresh) {
+                        attempt?.mark("Refresh rejected stream URL")
+                        streams.reject(identity)
+                    }
+                    return try {
+                        attempt.measure("Resolve stream address") { runBlocking { streams.resolve(identity, playback, attempt) } }
+                    }
                     catch (e: IOException) { throw e }
                     catch (e: InterruptedException) {
                         Thread.currentThread().interrupt()
@@ -50,8 +62,16 @@ internal fun musicSourceDataSource(context: Context, playback: Boolean = true): 
                     catch (e: Exception) { throw IOException(e.message ?: "Couldn't resolve this song", e) }
                 }
                 try {
-                    val saved = store.playbackCacheKey(identity)
-                    var initial = if (saved == null || !cache.hasBytes(saved)) resolve(false) else null
+                    val saved = attempt.measure("Check audio cache") { store.playbackCacheKey(identity)?.takeIf(cache::hasBytes) }
+                    if (attempt != null) {
+                        val coverage = cache.coverage(saved)
+                        attempt.markOnce("Audio cache", when {
+                            coverage.complete -> "Complete · ${coverage.bytes} bytes"
+                            coverage.bytes > 0 -> "Partial · ${coverage.bytes} bytes"
+                            else -> "Empty"
+                        })
+                    }
+                    var initial = if (saved == null) resolve(false) else null
                     val key = initial?.getString("_klangCacheKey") ?: requireNotNull(saved)
                     if (previousIdentity == identity) requireSameEncoding(previousKey, key)
                     previousIdentity = identity
@@ -66,7 +86,9 @@ internal fun musicSourceDataSource(context: Context, playback: Boolean = true): 
                                 requireSameEncoding(key, result.getString("_klangCacheKey"))
                                 val (url, headers) = MusicSourceProtocol.stream(result)
                                 hole.withUri(Uri.parse(url)).withAdditionalHeaders(headers)
-                            }, open = http::open, close = http::close)
+                            }, open = { resolved ->
+                                attempt.measure("Open HTTP audio stream") { http.open(resolved) }
+                            }, close = http::close)
 
                             // CacheDataSource persists redirected URIs. Never write signed URLs to disk.
                             override fun getUri(): Uri = spec.uri
@@ -76,10 +98,17 @@ internal fun musicSourceDataSource(context: Context, playback: Boolean = true): 
                 } catch (e: IOException) { throw e }
                 catch (e: Exception) { throw IOException(e.message ?: "Couldn't open this song", e) }
             }
-            override fun read(buffer: ByteArray, offset: Int, length: Int): Int = requireNotNull(source).read(buffer, offset, length)
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                val bytes = requireNotNull(source).read(buffer, offset, length)
+                if (bytes > 0) {
+                    trace?.markOnce("First media bytes read")
+                    trace = null
+                }
+                return bytes
+            }
             override fun getUri(): Uri? = source?.uri
             override fun getResponseHeaders(): Map<String, List<String>> = source?.responseHeaders.orEmpty()
-            override fun close() { val opened = source; source = null; opened?.close() }
+            override fun close() { val opened = source; source = null; trace = null; opened?.close() }
         }
     }
 }

@@ -12,7 +12,7 @@ internal class SourceServiceException(message: String, val retryable: Boolean) :
 internal object MusicSourceClient {
     const val CALL = 20
     suspend fun call(context: Context, plugin: InstalledPlugin, operation: String,
-        args: JSONObject = JSONObject()): JSONObject = coroutineScope {
+        args: JSONObject = JSONObject(), onDiagnostic: ((Bundle) -> Unit)? = null): JSONObject = coroutineScope {
         val spec = requireNotNull(plugin.manifest.musicSource)
         val uid = context.packageManager.getApplicationInfo(spec.packageName, 0).uid
         val token = UUID.randomUUID().toString()
@@ -28,6 +28,10 @@ internal object MusicSourceClient {
                     incoming?.close(); return
                 }
                 when (message.what) {
+                    11 -> {
+                        incoming?.close()
+                        message.data.getBundle("diagnostic")?.let { onDiagnostic?.invoke(it) }
+                    }
                     12 -> result.completeExceptionally(SourceServiceException(
                         message.data.getString("json")?.take(500) ?: "Source request failed", message.data.getBoolean("retryable", true)))
                     10 -> if (incoming != null) {

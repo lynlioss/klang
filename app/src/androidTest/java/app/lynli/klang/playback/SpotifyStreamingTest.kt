@@ -32,6 +32,7 @@ class SpotifyStreamingTest {
         val wasEnabled = provider in plugins.read().enabled
         val store = SourceMediaStore.get(context)
         val cache = SourceAudioCache.get(context)
+        val diagnostics = PlaybackDiagnostics.get(context)
         val item = JSONObject().put("kind", "track").put("id", "spotify:track:5S8VwnB4sLi6W0lYTWYylu")
             .put("url", "https://open.spotify.com/track/5S8VwnB4sLi6W0lYTWYylu")
             .put("title", "hey now (feat. dody6)").put("artist", "Kendrick Lamar, Dody6")
@@ -66,7 +67,15 @@ class SpotifyStreamingTest {
 
         try {
             plugins.enable(provider, true)
+            diagnostics.setEnabled(true)
+            val cold = requireNotNull(diagnostics.begin(track.id, "Song selected"))
             play(seek = true)
+            val coldSteps = cold.timeline.value.steps
+            assertTrue(coldSteps.any { it.label == "Open HTTP audio stream" && it.durationMs != null })
+            assertTrue(coldSteps.any { it.label == "First media bytes read" })
+            assertTrue(coldSteps.any { it.label == "Request stream from YouTube player" && it.durationMs != null }
+                || !fixture)
+            cold.finish("Playback started")
             if (!fixture) {
                 val status = MusicSourceClient.call(context, plugin, "lookup", JSONObject().put("statusOnly", true).put("item", item))
                     .getJSONObject("sourceStatus")
@@ -83,8 +92,13 @@ class SpotifyStreamingTest {
             assertTrue(cache.coverage(store.playbackCacheKey(track.id)).complete)
             plugins.enable(provider, false)
             SourceStreams.get(context).invalidate()
+            val warm = requireNotNull(diagnostics.begin(track.id, "Song selected"))
             play(seek = false)
+            val warmSteps = warm.timeline.value.steps
+            assertTrue(warmSteps.any { it.label == "Audio cache" && it.result?.startsWith("Complete") == true })
+            assertFalse(warmSteps.any { it.label == "Open HTTP audio stream" })
         } finally {
+            diagnostics.setEnabled(false)
             plugins.enable(provider, wasEnabled)
             SourceStreams.get(context).invalidate()
         }

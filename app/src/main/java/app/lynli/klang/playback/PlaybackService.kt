@@ -44,6 +44,8 @@ import org.json.JSONObject
 import kotlinx.coroutines.*
 
 class PlaybackService : MediaSessionService() {
+    private val playbackDiagnostics by lazy { PlaybackDiagnostics.get(this) }
+    private var diagnosticTrack: String? = null
     private lateinit var eq: EqStore
     private lateinit var router: MediaRouter2
     private lateinit var audioManager: AudioManager
@@ -146,6 +148,17 @@ class PlaybackService : MediaSessionService() {
         extensions = app.lynli.klang.plugins.ExtensionRuntime(this, player)
         session = MediaSession.Builder(this, app.lynli.klang.plugins.ExtensionPlayer(player, extensions)).setSessionActivity(intent).build()
         restoreQueue()
+        player.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+            override fun onAudioDecoderInitialized(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
+                if (eventTime.windowIndex !in 0 until eventTime.timeline.windowCount) return
+                val id = eventTime.timeline.getWindow(eventTime.windowIndex, androidx.media3.common.Timeline.Window()).mediaItem.mediaId
+                val trace = playbackDiagnostics.active(id) ?: return
+                val step = trace.step("Initialize audio decoder", initializedTimestampMs - initializationDurationMs)
+                trace.complete(step, decoderName.takeIf { it.matches(Regex("[A-Za-z0-9._-]{1,80}")) },
+                    initializationDurationMs.coerceAtLeast(0))
+            }
+        })
         player.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
                 if (events.contains(Player.EVENT_TIMELINE_CHANGED)) queueRevision++
@@ -157,11 +170,36 @@ class PlaybackService : MediaSessionService() {
                 }
                 if (events.contains(Player.EVENT_TIMELINE_CHANGED) || events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED) ||
                     events.contains(Player.EVENT_REPEAT_MODE_CHANGED)) lastPreparation = 0
+                val id = player.currentMediaItem?.mediaId
+                if (id != diagnosticTrack) {
+                    playbackDiagnostics.active(diagnosticTrack)?.finish("Switched songs")
+                    diagnosticTrack = id
+                    if (player.playWhenReady && playbackDiagnostics.active(id) == null)
+                        playbackDiagnostics.begin(id, "Queue selected song")
+                }
+                val trace = playbackDiagnostics.active(id)
+                if (trace != null) {
+                    if (player.playbackState == Player.STATE_BUFFERING) trace.markOnce("Player buffering")
+                    if (player.playbackState == Player.STATE_READY) trace.markOnce("Player ready")
+                    if (player.isPlaying) {
+                        val format = player.audioFormat
+                        format?.sampleMimeType?.takeIf { it.matches(Regex("audio/[a-zA-Z0-9.+_-]{1,40}")) }
+                            ?.let { trace.mark("Audio decoder format", it) }
+                        trace.finish("Playback started")
+                    } else if (events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED) && !player.playWhenReady) {
+                        trace.finish("Playback paused")
+                    }
+                }
                 prepareUpcoming(); checkSourcePlayback()
             }
             override fun onPlayerError(error: PlaybackException) {
                 val id = player.currentMediaItem?.mediaId
-                if (error.needsSourceAction()) return
+                val trace = playbackDiagnostics.active(id)
+                trace?.mark("Player error", error.errorCodeName)
+                if (error.needsSourceAction()) {
+                    trace?.finish("Source needs user action")
+                    return
+                }
                 if (recovery.discardBadCache(id, player.playWhenReady, error.errorCode)) {
                     val failed = requireNotNull(id)
                     lifecycleScope.launch {
@@ -173,14 +211,16 @@ class PlaybackService : MediaSessionService() {
                                 true
                             }
                         }
-                        if (removed && player.currentMediaItem?.mediaId == failed && player.playWhenReady)
+                        if (removed && player.currentMediaItem?.mediaId == failed && player.playWhenReady) {
+                            trace?.mark("Discard malformed cached audio")
                             scheduleRecovery(failed, 0)
+                        } else trace?.finish("Playback failed")
                     }
                     return
                 }
-                recovery.retry(id, player.playWhenReady, error.errorCode)?.let { delay ->
-                    scheduleRecovery(requireNotNull(id), delay)
-                }
+                val retry = recovery.retry(id, player.playWhenReady, error.errorCode)
+                if (retry != null) scheduleRecovery(requireNotNull(id), retry)
+                else trace?.finish("Playback failed")
             }
         })
         router.registerControllerCallback(mainExecutor, routeCallback)
@@ -228,6 +268,7 @@ class PlaybackService : MediaSessionService() {
     }
     private fun scheduleRecovery(id: String, delayMs: Long) {
         if (recoveryTask != null) return
+        playbackDiagnostics.active(id)?.mark("Retry playback", "${delayMs} ms delay")
         app.lynli.klang.plugins.SourceStreams.get(this).reject(id)
         recoveryTask = Runnable {
             recoveryTask = null
@@ -309,6 +350,7 @@ class PlaybackService : MediaSessionService() {
     }
     override fun onDestroy() {
         destroyed = true
+        playbackDiagnostics.active(diagnosticTrack)?.finish("Player closed")
         lifecycleScope.cancel()
         handler.removeCallbacks(save)
         recoveryTask?.let(handler::removeCallbacks)

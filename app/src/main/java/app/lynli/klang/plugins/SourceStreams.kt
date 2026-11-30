@@ -1,6 +1,8 @@
 package app.lynli.klang.plugins
 
 import android.content.Context
+import app.lynli.klang.playback.PlaybackAttempt
+import app.lynli.klang.playback.measure
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -27,15 +29,20 @@ internal class SourceStreams private constructor(private val context: Context) {
         return entries.firstOrNull { it.manifest.id == id && id in enabled && it.manifest.musicSource != null }
             ?: error("Enable this music source in Plugins, or download the song for offline playback.")
     }
-    suspend fun resolve(identity: String, playback: Boolean = false): JSONObject {
-        val plugin = provider(requireNotNull(java.net.URI(identity).rawAuthority))
+    suspend fun resolve(identity: String, playback: Boolean = false, trace: PlaybackAttempt? = null): JSONObject {
+        val plugin = trace.measure("Find installed source plugin") {
+            provider(requireNotNull(java.net.URI(identity).rawAuthority))
+        }
+        trace?.mark("Source plugin", plugin.manifest.version)
         val spec = requireNotNull(plugin.manifest.musicSource)
         require("stream.resolve" in spec.capabilities)
-        val account = accountLock.withLock {
-            synchronized(this) { accounts[plugin.manifest.id]?.takeIf { System.currentTimeMillis() - it.first < 30_000 }?.second }
-                ?: (if ("accounts" in spec.capabilities) MusicSourceClient.call(context, plugin, "accounts") else JSONObject()).also {
-                    observeAccount(plugin.manifest.id, it)
-                }
+        val account = trace.measure("Read plugin account state") {
+            accountLock.withLock {
+                synchronized(this) { accounts[plugin.manifest.id]?.takeIf { System.currentTimeMillis() - it.first < 30_000 }?.second }
+                    ?: (if ("accounts" in spec.capabilities) MusicSourceClient.call(context, plugin, "accounts") else JSONObject()).also {
+                        observeAccount(plugin.manifest.id, it)
+                    }
+            }
         }
         val revision = account.optString("revision").ifBlank { "public" }
         val playbackRevision = account.optString("playbackRevision").ifBlank { "default" }
@@ -44,14 +51,19 @@ internal class SourceStreams private constructor(private val context: Context) {
         }
         val key = "$identity|${plugin.manifest.version}|$revision|$playbackRevision"
         // Playback never joins a speculative request the source may shed; prepared URLs still share the audio key.
+        var contactedPlugin = false
         val result = requests.get(key, playback) {
+            contactedPlugin = true
             val refresh = synchronized(this) { identity in rejected }
             val args = JSONObject().put("item", withContext(Dispatchers.IO) { store.item(identity) })
                 // The source may shed speculative prefetch at capacity; playback must never be dropped.
                 .put("playback", playback)
             if (refresh) args.put("refresh", true)
+            if (trace != null) args.put("playbackDiagnostics", true)
             val stream = try {
-                MusicSourceClient.call(context, plugin, "stream.resolve", args)
+                trace.measure("Wait for plugin stream response") {
+                    MusicSourceClient.call(context, plugin, "stream.resolve", args, trace?.pluginEvents())
+                }
             } catch (error: SourceServiceException) {
                 if (playback) playbackFailure = identity to error.message.orEmpty()
                 throw error
@@ -65,6 +77,9 @@ internal class SourceStreams private constructor(private val context: Context) {
             store.rememberPlayback(identity, result.optString("_klangCacheKey"), key, plugin.manifest.version,
                 result.optJSONObject("recordingMetadata"))
         }
+        if (!contactedPlugin) trace?.mark("Reuse a resolved or in-flight stream")
+        if (trace != null) result.optString("format").takeIf { it.matches(Regex("(?:AAC|Opus|OPUS|FLAC)(?: · [0-9]{1,4} kbps)?")) }
+            ?.let { trace.mark("Stream format", it) }
         if (playback) playbackFailure = null
         return JSONObject(result.toString())
     }

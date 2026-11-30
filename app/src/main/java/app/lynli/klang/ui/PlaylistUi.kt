@@ -330,6 +330,7 @@ internal fun PlaylistTrackRow(track: Track, index: Int, collection: MusicCollect
                     DropdownMenuItem({ Text("Remove from playlist") }, onClick = {
                         model.removeFromPlaylist(collection.editableId!!, track.id); menu = false
                     }, leadingIcon = { Icon(Icons.Rounded.Delete, null) })
+                    if (state.developerMode) PlaybackDiagnosticsMenuItem(track, model) { menu = false }
                     DropdownMenuItem({ Text("Properties") }, onClick = { properties = true; menu = false },
                         leadingIcon = { Icon(Icons.Rounded.Info, null) })
                 }
