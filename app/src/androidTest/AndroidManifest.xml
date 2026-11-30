@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <service android:name="io.github.lynlioss.klang.test.FixtureSource" android:exported="true">
+            <intent-filter><action android:name="io.github.lynlioss.klang.MUSIC_SOURCE_V1" /></intent-filter>
+            <meta-data android:name="klang.plugin" android:resource="@raw/source_fixture" />
+        </service>
+    </application>
+</manifest>

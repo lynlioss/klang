@@ -11,6 +11,10 @@ on:
         description: Spotify Sync commit or tag for an optional live Android playback test
         required: false
         type: string
+      playback_fixture:
+        description: Exercise playback with the fixed Media3 HTTPS audio sample
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -79,7 +83,7 @@ jobs:
             adb install spotify-plugin/plugin/build/outputs/apk/debug/plugin-debug.apk
             adb install app/build/outputs/apk/debug/app-debug.apk
             adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            adb shell am instrument -w -e spotifyLive true -e class app.lynli.klang.playback.SpotifyStreamingTest io.github.lynlioss.klang.test/androidx.test.runner.AndroidJUnitRunner | tee playback-result.txt
+            adb shell am instrument -w -e spotifyLive true -e fixture ${{ inputs.playback_fixture }} -e class app.lynli.klang.playback.SpotifyStreamingTest io.github.lynlioss.klang.test/androidx.test.runner.AndroidJUnitRunner | tee playback-result.txt
             adb logcat -d -s KlangStreamTest:I KlangPython:I KlangSpotifyPlayback:I
             grep -F 'OK (1 test)' playback-result.txt
       - uses: actions/upload-artifact@v4

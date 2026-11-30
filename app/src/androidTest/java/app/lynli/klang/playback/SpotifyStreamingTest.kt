@@ -23,11 +23,13 @@ import org.junit.runner.RunWith
 class SpotifyStreamingTest {
     @Test fun streamSeekAndReplayWithoutTheProvider() = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("spotifyLive") == "true")
+        val fixture = InstrumentationRegistry.getArguments().getString("fixture") == "true"
+        val provider = if (fixture) "fixture" else "spotify"
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val registry = PluginRegistry(context)
-        val plugin = registry.entries.single { it.manifest.id == "spotify" }
+        val plugin = registry.entries.single { it.manifest.id == provider }
         val plugins = PluginStore(context) { registry.manifests }
-        val wasEnabled = "spotify" in plugins.read().enabled
+        val wasEnabled = provider in plugins.read().enabled
         val store = SourceMediaStore.get(context)
         val cache = SourceAudioCache.get(context)
         val item = JSONObject().put("kind", "track").put("id", "spotify:track:5S8VwnB4sLi6W0lYTWYylu")
@@ -55,19 +57,22 @@ class SpotifyStreamingTest {
                 advancing(300)
                 Log.i("KlangStreamTest", "first audio and 300ms playback in ${SystemClock.elapsedRealtime() - start}ms, seek=$seek")
                 if (seek) {
-                    player.seekTo(45_000)
-                    advancing(45_300)
+                    val position = if (fixture) 5_000L else 45_000L
+                    player.seekTo(position)
+                    advancing(position + 300)
                 }
             } finally { player.release() }
         }
 
         try {
-            plugins.enable("spotify", true)
+            plugins.enable(provider, true)
             play(seek = true)
-            val status = MusicSourceClient.call(context, plugin, "lookup", JSONObject().put("statusOnly", true).put("item", item))
-                .getJSONObject("sourceStatus")
-            assertEquals("linked", status.getString("state"))
-            assertTrue(status.getBoolean("verified"))
+            if (!fixture) {
+                val status = MusicSourceClient.call(context, plugin, "lookup", JSONObject().put("statusOnly", true).put("item", item))
+                    .getJSONObject("sourceStatus")
+                assertEquals("linked", status.getString("state"))
+                assertTrue(status.getBoolean("verified"))
+            }
             // Finish populating the real cache so the second player can read every byte locally.
             val reader = musicSourceDataSource(context).createDataSource()
             try {
@@ -76,11 +81,11 @@ class SpotifyStreamingTest {
                 while (reader.read(buffer, 0, buffer.size) != C.RESULT_END_OF_INPUT) { }
             } finally { reader.close() }
             assertTrue(cache.coverage(store.playbackCacheKey(track.id)).complete)
-            plugins.enable("spotify", false)
+            plugins.enable(provider, false)
             SourceStreams.get(context).invalidate()
             play(seek = false)
         } finally {
-            plugins.enable("spotify", wasEnabled)
+            plugins.enable(provider, wasEnabled)
             SourceStreams.get(context).invalidate()
         }
     }

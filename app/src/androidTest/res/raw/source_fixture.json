@@ -1,0 +1,16 @@
+{
+  "apiVersion": 1,
+  "id": "fixture",
+  "name": "Playback test source",
+  "version": "1.0.0",
+  "type": "musicSource",
+  "repository": "https://github.com/lynlioss/klang",
+  "author": "Klang",
+  "summary": "Android playback test",
+  "description": "Supplies a known Media3 audio sample for the instrumentation test.",
+  "musicSource": {
+    "package": "io.github.lynlioss.klang.test",
+    "service": "io.github.lynlioss.klang.test.FixtureSource",
+    "capabilities": ["stream.resolve"]
+  }
+}
