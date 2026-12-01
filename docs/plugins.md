@@ -121,7 +121,7 @@ unknown capabilities and unsafe playback headers are rejected. Future community
 plugins can implement the same contract. See [Sync's API.md](https://github.com/lynlioss/klang-sync/blob/main/API.md)
 for the manifest, Messenger envelope and operations.
 
-**Sync** appears in Recommended plugins with its Sync icon.
+**Sync** appears in Recommended plugins with its sync icon.
 Spotify supplies account/catalog/playlist features; YouTube Music or the connected
 user's Qobuz account supplies matching recordings. YouTube Music is the default.
 The plugin APK uses Android's default application icon. Open its detail page's Accounts
