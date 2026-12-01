@@ -72,6 +72,9 @@ jobs:
         run: |
           ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
           ./spotify-plugin/gradlew -p spotify-plugin :plugin:assembleDebug -PruntimeAbi=x86_64
+          if [ -d spotify-plugin/plugin/src/androidTest ]; then
+            ./spotify-plugin/gradlew -p spotify-plugin :plugin:assembleDebugAndroidTest -PruntimeAbi=x86_64
+          fi
       - name: Enable emulator acceleration
         run: sudo chmod 666 /dev/kvm
       - uses: reactivecircus/android-emulator-runner@v2
@@ -81,6 +84,9 @@ jobs:
           target: google_apis
           script: |
             adb install spotify-plugin/plugin/build/outputs/apk/debug/plugin-debug.apk
+            if [ -d spotify-plugin/plugin/src/androidTest ]; then adb install spotify-plugin/plugin/build/outputs/apk/androidTest/debug/plugin-debug-androidTest.apk; fi
+            if [ -d spotify-plugin/plugin/src/androidTest ]; then adb shell am instrument -w -e class app.lynli.klang.importing.PlaybackProcessDeviceTest io.github.lynlioss.klang.spotify.test/androidx.test.runner.AndroidJUnitRunner | tee extractor-result.txt; fi
+            if [ -d spotify-plugin/plugin/src/androidTest ]; then grep -F 'OK (1 test)' extractor-result.txt; fi
             adb install app/build/outputs/apk/debug/app-debug.apk
             adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
             adb shell am instrument -w -e spotifyLive true -e fixture ${{ inputs.playback_fixture }} -e class app.lynli.klang.playback.SpotifyStreamingTest io.github.lynlioss.klang.test/androidx.test.runner.AndroidJUnitRunner | tee playback-result.txt
@@ -92,6 +98,7 @@ jobs:
           name: spotify-playback-test
           path: |
             playback-result.txt
+            extractor-result.txt
             app/build/outputs/apk/debug/app-debug.apk
             app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
             spotify-plugin/plugin/build/outputs/apk/debug/plugin-debug.apk
