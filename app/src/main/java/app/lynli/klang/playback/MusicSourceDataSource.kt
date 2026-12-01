@@ -9,12 +9,16 @@ import kotlinx.coroutines.runBlocking
 import java.io.IOException
 
 /** The cache opens the logical song URI. Only a hole needs a signed URL or a provider call. */
-internal fun musicSourceDataSource(context: Context, playback: Boolean = true): DataSource.Factory {
+internal fun musicSourceDataSource(
+    context: Context,
+    playback: Boolean = true,
+    httpFactory: DataSource.Factory = DefaultHttpDataSource.Factory()
+        .setConnectTimeoutMs(8_000).setReadTimeoutMs(10_000),
+): DataSource.Factory {
     val store = SourceMediaStore.get(context)
     val streams = SourceStreams.get(context)
     val diagnostics = PlaybackDiagnostics.get(context)
-    val network = DefaultDataSource.Factory(context, DefaultHttpDataSource.Factory()
-        .setConnectTimeoutMs(8_000).setReadTimeoutMs(10_000))
+    val network = DefaultDataSource.Factory(context, httpFactory)
     return DataSource.Factory {
         object : DataSource {
             private var source: DataSource? = null
@@ -46,13 +50,13 @@ internal fun musicSourceDataSource(context: Context, playback: Boolean = true): 
                 }
                 if (local != null) return attempt.measure("Open downloaded audio") { open(network, spec.withUri(local)) }
                 val cache = SourceAudioCache.get(context)
-                fun resolve(refresh: Boolean): org.json.JSONObject {
+                fun resolve(refresh: Boolean, resolving: PlaybackAttempt? = attempt): org.json.JSONObject {
                     if (refresh) {
-                        attempt?.mark("Refresh rejected stream URL")
+                        resolving?.mark("Refresh rejected stream URL")
                         streams.reject(identity)
                     }
                     return try {
-                        attempt.measure("Resolve stream address") { runBlocking { streams.resolve(identity, playback, attempt) } }
+                        resolving.measure("Resolve stream address") { runBlocking { streams.resolve(identity, playback, resolving) } }
                     }
                     catch (e: IOException) { throw e }
                     catch (e: InterruptedException) {
@@ -80,15 +84,36 @@ internal fun musicSourceDataSource(context: Context, playback: Boolean = true): 
                     val upstream = DataSource.Factory {
                         val http = network.createDataSource()
                         object : DataSource by http {
-                            override fun open(hole: DataSpec): Long = openResolvedStream(resolve = { refresh ->
-                                val result = initial?.takeUnless { refresh } ?: resolve(refresh)
-                                initial = null
-                                requireSameEncoding(key, result.getString("_klangCacheKey"))
-                                val (url, headers) = MusicSourceProtocol.stream(result)
-                                hole.withUri(Uri.parse(url)).withAdditionalHeaders(headers)
-                            }, open = { resolved ->
-                                attempt.measure("Open HTTP audio stream") { http.open(resolved) }
-                            }, close = http::close)
+                            private lateinit var hole: DataSpec
+                            private lateinit var reader: SourceRangeReader
+
+                            private fun openRange(range: DataSpec, resolving: PlaybackAttempt?): Long =
+                                openResolvedStream(resolve = { refresh ->
+                                    val result = initial?.takeUnless { refresh } ?: resolve(refresh, resolving)
+                                    initial = null
+                                    requireSameEncoding(key, result.getString("_klangCacheKey"))
+                                    val (url, headers) = MusicSourceProtocol.stream(result)
+                                    range.withUri(Uri.parse(url)).withAdditionalHeaders(headers)
+                                }, open = { resolved ->
+                                    val opened = resolving.measure("Open HTTP audio stream") { http.open(resolved) }
+                                    sourceRangeLength(resolved.position, resolved.length, opened, http.responseHeaders)
+                                }, close = http::close)
+
+                            override fun open(dataSpec: DataSpec): Long {
+                                hole = dataSpec
+                                val length = openRange(hole, diagnostics.active(identity).takeIf { playback })
+                                reader = SourceRangeReader(length, resume = playback)
+                                return length
+                            }
+
+                            override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+                                reader.read(length, { http.read(buffer, offset, it) }) { consumed, error ->
+                                    val resumed = hole.subrange(consumed)
+                                    val recoveryTrace = diagnostics.interruption(identity)
+                                    recoveryTrace?.mark("Resume HTTP audio at byte ${resumed.position}", playbackIoDetail(error))
+                                    http.close()
+                                    openRange(resumed, recoveryTrace)
+                                }
 
                             // CacheDataSource persists redirected URIs. Never write signed URLs to disk.
                             override fun getUri(): Uri = spec.uri
@@ -129,4 +154,4 @@ internal fun <T> openResolvedStream(resolve: (Boolean) -> T, open: (T) -> Long, 
     }
 }
 
-internal fun sourceResponseNeedsRefresh(code: Int): Boolean = code in setOf(401, 403, 404, 410)
+internal fun sourceResponseNeedsRefresh(code: Int): Boolean = code in setOf(401, 403, 404, 410, 416)

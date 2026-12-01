@@ -28,6 +28,7 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaMetadata
@@ -129,7 +130,8 @@ class PlaybackService : MediaSessionService() {
             androidx.media3.exoplayer.source.DefaultMediaSourceFactory(musicSourceDataSource(this))
                 .setLoadErrorHandlingPolicy(object : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(3) {
                     override fun getRetryDelayMsFor(info: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo): Long {
-                        if (info.exception.needsSourceAction() || info.exception is SourceEncodingChanged || info.errorCount > 3) return C.TIME_UNSET
+                        if (info.exception.needsSourceAction() || info.exception is SourceEncodingChanged ||
+                            info.exception is SourceRangeInterrupted || info.errorCount > 3) return C.TIME_UNSET
                         return super.getRetryDelayMsFor(info)
                     }
                 })).build().apply {
@@ -174,7 +176,12 @@ class PlaybackService : MediaSessionService() {
                     if (player.playWhenReady && playbackDiagnostics.active(id) == null)
                         playbackDiagnostics.begin(id, "Queue selected song")
                 }
-                val trace = playbackDiagnostics.active(id)
+                if (events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED) && player.playWhenReady)
+                    recovery.stable()
+                val trace = if (id?.startsWith("klang-source:") == true &&
+                    player.playWhenReady && player.playbackState == Player.STATE_BUFFERING) {
+                    playbackDiagnostics.interruption(id)
+                } else playbackDiagnostics.active(id)
                 if (trace != null) {
                     if (player.playbackState == Player.STATE_BUFFERING) trace.markOnce("Player buffering")
                     if (player.playbackState == Player.STATE_READY) trace.markOnce("Player ready")
@@ -195,33 +202,37 @@ class PlaybackService : MediaSessionService() {
             }
             override fun onPlayerError(error: PlaybackException) {
                 val id = player.currentMediaItem?.mediaId
-                val trace = playbackDiagnostics.active(id)
-                trace?.mark("Player error", error.errorCodeName)
+                if (id?.startsWith("klang-source:") != true) return
+                val trace = playbackDiagnostics.interruption(id)
+                trace?.mark("Player error", playbackIoDetail(error) ?: error.errorCodeName)
+                val detail = app.lynli.klang.plugins.SourceStreams.get(this@PlaybackService).failureFor(id)
                 if (error.needsSourceAction()) {
-                    trace?.finish("Source needs user action")
+                    stopSourcePlayback(id, detail ?: "The music source needs your attention. Tap Play to retry.")
                     return
                 }
                 if (recovery.discardBadCache(id, player.playWhenReady, error.errorCode)) {
-                    val failed = requireNotNull(id)
                     lifecycleScope.launch {
                         val removed = withContext(Dispatchers.IO) {
-                            val key = app.lynli.klang.plugins.SourceMediaStore.get(this@PlaybackService).playbackCacheKey(failed)
+                            val key = app.lynli.klang.plugins.SourceMediaStore.get(this@PlaybackService).playbackCacheKey(id)
                             val cache = SourceAudioCache.get(this@PlaybackService)
                             if (key == null || !cache.hasBytes(key)) false else {
                                 cache.discard(key)
                                 true
                             }
                         }
-                        if (removed && player.currentMediaItem?.mediaId == failed && player.playWhenReady) {
-                            trace?.mark("Discard malformed cached audio")
-                            scheduleRecovery(failed, 0)
-                        } else trace?.finish("Playback failed")
+                        if (player.currentMediaItem?.mediaId == id && player.playWhenReady) {
+                            if (removed) {
+                                trace?.mark("Discard malformed cached audio")
+                                scheduleRecovery(id, 0)
+                            } else stopSourcePlayback(id, "Klang couldn’t read this audio stream. Tap Play to retry.")
+                        }
                     }
                     return
                 }
                 val retry = recovery.retry(id, player.playWhenReady, error.errorCode)
-                if (retry != null) scheduleRecovery(requireNotNull(id), retry)
-                else trace?.finish("Playback failed")
+                if (retry != null) scheduleRecovery(id, retry)
+                else if (player.playWhenReady) stopSourcePlayback(id, detail ?: "Playback couldn’t resume. Tap Play to retry.")
+                else trace?.finish("Playback stopped")
             }
         })
         router.registerControllerCallback(mainExecutor, routeCallback)
@@ -249,25 +260,38 @@ class PlaybackService : MediaSessionService() {
         else cache.cancelPreparation()
     }
     private fun checkSourcePlayback() {
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
         if (player.isPlaying) {
+            playbackDiagnostics.active(player.currentMediaItem?.mediaId)?.finish("Playback resumed")
             bufferingSince = 0
             if (stableSince == 0L) stableSince = now
             if (now - stableSince >= 30_000) recovery.stable()
         } else {
             stableSince = 0
-            if (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING &&
-                player.currentMediaItem?.mediaId?.startsWith("klang-source:") == true) {
+            val id = player.currentMediaItem?.mediaId
+            if (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING && id?.startsWith("klang-source:") == true) {
                 if (bufferingSince == 0L) bufferingSince = now
                 if (now - bufferingSince >= 60_000 && recoveryTask == null) {
-                    recovery.retry(player.currentMediaItem?.mediaId, true, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
-                        ?.let { scheduleRecovery(requireNotNull(player.currentMediaItem).mediaId, it) }
+                    playbackDiagnostics.interruption(id)?.mark("Buffering timed out")
+                    val retry = recovery.retry(id, true, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
+                    if (retry == null) stopSourcePlayback(id, "Playback stalled. Tap Play to retry.")
+                    else scheduleRecovery(id, retry)
                     bufferingSince = now
                 }
             } else bufferingSince = 0
         }
         if (!player.playWhenReady) { recoveryTask?.let(handler::removeCallbacks); recoveryTask = null }
     }
+    private fun stopSourcePlayback(id: String, message: String) {
+        if (player.currentMediaItem?.mediaId != id) return
+        recoveryTask?.let(handler::removeCallbacks)
+        recoveryTask = null
+        playbackDiagnostics.active(id)?.finish("Playback stopped")
+        player.pause()
+        player.stop()
+        SourcePlaybackNotices.emit(id, message)
+    }
+
     private fun scheduleRecovery(id: String, delayMs: Long) {
         if (recoveryTask != null) return
         playbackDiagnostics.active(id)?.mark("Retry playback", "${delayMs} ms delay")

@@ -1,6 +1,8 @@
 package app.lynli.klang.playback
 
 import androidx.media3.common.PlaybackException
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 
 /** Retry only source/network failures, bounded per song and reset after stable playback. */
 internal class SourcePlaybackRecovery {
@@ -24,7 +26,18 @@ internal class SourcePlaybackRecovery {
             errorCode !in setOf(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
                 PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+                PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
                 PlaybackException.ERROR_CODE_IO_UNSPECIFIED)) return null
         return if (++attempts == 1) 300L else 1_000L
+    }
+}
+
+
+/** The user sees an error after recovery stops, while a retry is free to keep buffering. */
+internal object SourcePlaybackNotices {
+    private val mutableFailures = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 4)
+    val failures = mutableFailures.asSharedFlow()
+    fun emit(id: String, message: String) {
+        mutableFailures.tryEmit(id to message)
     }
 }

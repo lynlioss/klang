@@ -181,11 +181,17 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
         override fun onPlayerError(error: PlaybackException) {
             android.util.Log.e("KlangPlayback", "Playback failed: ${error.errorCodeName}")
-            val detail = SourceStreams.get(getApplication()).failureFor(controller?.currentMediaItem?.mediaId)
-            message(detail ?: "Playback failed (${error.errorCodeName}). Try playing again.")
+            if (controller?.currentMediaItem?.mediaId?.startsWith("klang-source:") != true) {
+                message("Playback failed (${error.errorCodeName}). Try playing again.")
+            }
         }
     }
     init {
+        viewModelScope.launch {
+            app.lynli.klang.playback.SourcePlaybackNotices.failures.collect { (id, detail) ->
+                if (controller?.currentMediaItem?.mediaId == id) message(detail)
+            }
+        }
         viewModelScope.launch {
             musicSources.changes.collect {
                 musicSources.reloadLibrary()

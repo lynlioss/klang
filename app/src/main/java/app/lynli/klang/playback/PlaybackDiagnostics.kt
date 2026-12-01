@@ -134,6 +134,9 @@ internal class PlaybackDiagnostics(
     @Synchronized fun loading(id: String): PlaybackAttempt? =
         if (id in mutableAttempts.value) active(id) else begin(id, "Media load requested")
 
+    @Synchronized fun interruption(id: String?) =
+        active(id) ?: begin(id, "Stream interrupted")
+
     companion object {
         private var instance: PlaybackDiagnostics? = null
 
@@ -143,6 +146,19 @@ internal class PlaybackDiagnostics(
         ).also { instance = it }
     }
 }
+
+internal fun playbackIoDetail(error: Throwable): String? = generateSequence(error) { it.cause }
+    .firstNotNullOfOrNull {
+        when (it) {
+            is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException -> "HTTP ${it.responseCode}"
+            is java.net.SocketTimeoutException -> "Read timed out"
+            is java.net.UnknownHostException -> "Host could not be reached"
+            is java.io.EOFException -> "Incomplete audio response"
+            is java.net.SocketException -> "Connection interrupted"
+            is SourceEncodingChanged -> "Stream encoding changed"
+            else -> null
+        }
+    }
 
 private val pluginPlaybackStages = mapOf(
     "wait_for_recording" to "Wait for another request for this track",
