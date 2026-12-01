@@ -128,7 +128,7 @@ private fun PluginList(catalog: PluginCatalog, config: PluginConfiguration, mode
                         }
                         catalog.updates[plugin.id]?.let { update ->
                             FilledTonalIconButton({ model.installPlugin(update) }, enabled = catalog.busyId == null) {
-                                Icon(Icons.Rounded.Autorenew, "Update ${plugin.name} to ${update.manifest.version}")
+                                Icon(Icons.Rounded.Autorenew, if (update.requiresApp) "Open GitHub to update ${plugin.name}" else "Update ${plugin.name} to ${update.manifest.version}")
                             }
                         }
                         if (catalog.busyId == plugin.id) LoadingIndicator(Modifier.size(32.dp).padding(end = 4.dp))
@@ -221,7 +221,7 @@ private fun PluginOverview(plugin: PluginManifest, config: PluginConfiguration, 
                     }
                     Text("Your settings and enabled state will be kept.", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium)
                     Button({ model.installPlugin(update) }, enabled = !busy, modifier = Modifier.padding(top = 12.dp)) {
-                        if (catalog.busyId == plugin.id) LoadingIndicator(Modifier.size(24.dp)) else Text("Update plugin")
+                        if (catalog.busyId == plugin.id) LoadingIndicator(Modifier.size(24.dp)) else Text(if (update.requiresApp) "Update on GitHub" else "Update plugin")
                     }
                 }
             }
@@ -388,7 +388,7 @@ private fun InstallPluginSheet(model: MusicViewModel, catalog: PluginCatalog, di
         dragHandle = { BottomSheetDefaults.DragHandle(Modifier.padding(top = 10.dp)) }) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 32.dp)) {
             Text("Add plugin", style = MaterialTheme.typography.headlineMediumEmphasized)
-            Text("Paste a GitHub repository link to install its latest release.", Modifier.padding(top = 8.dp),
+            Text("Paste a GitHub repository link to find a plugin.", Modifier.padding(top = 8.dp),
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedTextField(link, { link = it; candidate = null; error = null }, Modifier.fillMaxWidth().padding(top = 20.dp),
                 enabled = !loading && !installing, singleLine = true, shape = KlangFieldShape,
@@ -402,6 +402,8 @@ private fun InstallPluginSheet(model: MusicViewModel, catalog: PluginCatalog, di
                         Text(result.manifest.summary, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium)
                         if (result.manifest.privacy.isNotBlank()) Text(result.manifest.privacy, Modifier.padding(top = 8.dp),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (result.requiresApp) Text("Install the plugin APK from GitHub in your browser, then return to Klang to enable it.",
+                            Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
@@ -423,7 +425,7 @@ private fun InstallPluginSheet(model: MusicViewModel, catalog: PluginCatalog, di
                     else {
                         Icon(if (candidate == null) Icons.Rounded.Search else Icons.Rounded.Download, null, Modifier.size(ButtonDefaults.SmallIconSize))
                         Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-                        Text(if (candidate == null) "Find plugin" else if (alreadyInstalled) "Installed" else "Install",
+                        Text(if (candidate == null) "Find plugin" else if (alreadyInstalled) "Installed" else if (candidate?.requiresApp == true) "Open GitHub" else "Install",
                             style = ButtonDefaults.textStyleFor(height))
                     }
                 }

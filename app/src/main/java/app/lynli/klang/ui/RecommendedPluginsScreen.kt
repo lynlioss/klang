@@ -24,7 +24,7 @@ internal fun RecommendedPluginsScreen(model: MusicViewModel, complete: (() -> Un
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(24.dp)) {
             back?.let { IconButton(it) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back to plugins") } }
             Text("Recommended plugins", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.headlineLargeEmphasized)
-            Text("Add what you need.", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyLarge,
+            Text("Install app plugins from GitHub in your browser, then return here to enable them.", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             LazyColumn(Modifier.weight(1f).padding(top = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 listOf(Triple("spotify", "Spotify Sync", "Your Spotify library, YouTube Music and Qobuz playback, and offline downloads."),
@@ -47,7 +47,7 @@ internal fun RecommendedPluginsScreen(model: MusicViewModel, complete: (() -> Un
                                     else model.installRecommendedPlugin("https://github.com/lynlioss/${when (id) { "spotify" -> "klang-spotify"; "music-import" -> "music-import-klang"; "klang-jam" -> "klang-jam"; else -> "lrclib-klang" }}")
                                 }, enabled = !enabled && catalog.busyId == null, modifier = Modifier.padding(top = 16.dp)) {
                                     if (catalog.busyId == id || catalog.busyId == "recommended") LoadingIndicator(Modifier.size(24.dp))
-                                    else Text(if (enabled) "Added" else if (installed) "Enable" else "Install")
+                                    else Text(if (enabled) "Added" else if (installed) "Enable" else if (id == "lrclib") "Install" else "Open GitHub")
                                 }
                             }
                         }

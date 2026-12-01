@@ -74,8 +74,10 @@ API 1 is still being developed. Lyrics providers use declarative requests and do
 
 Spotify Sync, Jam and Music Import are optional recommendations. A fresh Klang install does not
 bundle or download them automatically. If their APKs are already on the device,
-Klang discovers them directly. Otherwise, add them using Install in Recommended
-plugins or the plugin picker.
+Klang discovers them directly. Otherwise, choose Open GitHub in Recommended
+plugins or the plugin picker. Klang opens the release page in your browser;
+download and install the APK yourself, then return to Klang and enable the plugin.
+Plugin update buttons also open GitHub. Klang never downloads or installs plugin APKs.
 
 ## Music sources (Plugin API 1)
 
@@ -149,9 +151,10 @@ settings and update controls. An uninstall in Klang removes the integration;
 remove the separate APK in Android settings to reclaim its runtime storage.
 
 Music provider releases attach `plugin.apk` and `plugin.apk.sha256` as well as
-the manifest/checksum assets. Klang verifies both checksums and APK package/version
-before handing installation to Android. Android enforces signing continuity for
-updates. No native downloader binaries are in the host APK.
+the manifest/checksum assets. Users download and install these APKs from GitHub
+using their browser. Android verifies the APK signature and enforces signing
+continuity for updates. Klang downloads only the manifest/checksum for discovery
+and update notifications. No native downloader binaries are in the host APK.
 
 The protocol is documented in the reference plugin's
 [API.md](https://github.com/lynlioss/music-import-klang/blob/main/API.md).

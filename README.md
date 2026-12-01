@@ -36,6 +36,16 @@ A lightweight music player for Android, built with Material 3 Expressive.
 
 Grab the latest build from the [releases page](https://github.com/lynlioss/klang/releases/latest).
 
+Klang's updater downloads only Klang's official release APK, checks its published
+SHA-256 and size, and verifies that its package, version and signing key match the
+installed app before opening Android's installation confirmation. Android's
+install permission and Play Protect checks still apply.
+
+App plugins are installed separately: Klang opens their GitHub release page in
+your browser. Download and install the plugin APK yourself, return to Klang, and
+enable it in Plugins. Klang never downloads plugin APKs. JSON lyrics plugins can
+still be added inside Klang.
+
 Read the [music import guide](docs/music-imports.md) for source support and quality details.
 
 To create a lyrics, music source, or music download provider, read the [plugin guide](docs/plugins.md). Plugin API 1 lets community plugins provide catalog pages, accounts, playlist actions, streams and downloads through separately installed APKs. The optional [Spotify Integration](https://github.com/lynlioss/klang-spotify) and [Music Import plugin](https://github.com/lynlioss/music-import-klang) keep service APIs and download runtimes outside Klang and update independently.
