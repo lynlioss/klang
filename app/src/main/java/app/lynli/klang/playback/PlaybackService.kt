@@ -39,6 +39,9 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import app.lynli.klang.MainActivity
 import app.lynli.klang.data.Track
+import app.lynli.klang.plugins.SourceResolveTimeout
+import app.lynli.klang.plugins.SourceServiceException
+import app.lynli.klang.plugins.SourceStreams
 import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
@@ -130,7 +133,8 @@ class PlaybackService : MediaSessionService() {
             androidx.media3.exoplayer.source.DefaultMediaSourceFactory(musicSourceDataSource(this))
                 .setLoadErrorHandlingPolicy(object : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(3) {
                     override fun getRetryDelayMsFor(info: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo): Long {
-                        if (info.exception.needsSourceAction() || info.exception is SourceEncodingChanged ||
+                        if (info.exception is SourceServiceException || info.exception is SourceResolveTimeout ||
+                            info.exception is SourceEncodingChanged ||
                             info.exception is SourceRangeInterrupted || info.errorCount > 3) return C.TIME_UNSET
                         return super.getRetryDelayMsFor(info)
                     }
@@ -271,6 +275,7 @@ class PlaybackService : MediaSessionService() {
             val id = player.currentMediaItem?.mediaId
             if (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING && id?.startsWith("klang-source:") == true) {
                 if (bufferingSince == 0L) bufferingSince = now
+                if (SourceStreams.get(this).isResolving(id)) bufferingSince = now
                 if (now - bufferingSince >= 60_000 && recoveryTask == null) {
                     playbackDiagnostics.interruption(id)?.mark("Buffering timed out")
                     val retry = recovery.retry(id, true, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
@@ -301,6 +306,7 @@ class PlaybackService : MediaSessionService() {
             if (!destroyed && player.currentMediaItem?.mediaId == id && player.playWhenReady) {
                 val position = player.currentPosition.coerceAtLeast(0)
                 val index = player.currentMediaItemIndex
+                bufferingSince = 0
                 player.stop()
                 player.seekTo(index, position)
                 player.prepare()
@@ -396,4 +402,4 @@ class PlaybackService : MediaSessionService() {
 }
 
 private fun Throwable.needsSourceAction(): Boolean = generateSequence(this) { it.cause }
-    .filterIsInstance<app.lynli.klang.plugins.SourceServiceException>().any { !it.retryable }
+    .any { it is SourceResolveTimeout || it is SourceServiceException && !it.retryable }

@@ -6,6 +6,8 @@ import kotlinx.coroutines.*
 import org.json.JSONObject
 import java.util.UUID
 
+internal class SourceResolveTimeout : java.io.InterruptedIOException("The music source took too long to return audio. Tap Play to retry.")
+
 internal class SourceServiceException(message: String, val retryable: Boolean) : java.io.IOException(message)
 
 /** API 1 source RPC. Each request is bound to the installed service UID and a random token. */
@@ -67,7 +69,8 @@ internal object MusicSourceClient {
         try {
             bound = context.bindService(Intent(MUSIC_SOURCE_ACTION).setComponent(ComponentName(spec.packageName, spec.service)), connection, Context.BIND_AUTO_CREATE)
             require(bound) { "Install and enable this music source in Plugins." }
-            withTimeout(if (operation == "stream.resolve") 60_000L else 90_000L) { result.await() }
+            if (operation == "stream.resolve") withTimeoutOrNull(60_000L) { result.await() } ?: throw SourceResolveTimeout()
+            else withTimeout(90_000L) { result.await() }
         } finally {
             if (!result.isCompleted || result.isCancelled) runCatching { remote?.send(Message.obtain(null, 3).apply {
                 replyTo = reply; data = Bundle().apply { putString("token", token) }

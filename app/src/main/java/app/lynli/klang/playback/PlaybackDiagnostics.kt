@@ -89,7 +89,7 @@ internal inline fun <T> PlaybackAttempt?.measure(label: String, block: () -> T):
     catch (error: Throwable) {
         complete(index, when (error) {
             is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException -> "HTTP ${error.responseCode}"
-            is java.net.SocketTimeoutException -> "Timed out"
+            is java.net.SocketTimeoutException, is app.lynli.klang.plugins.SourceResolveTimeout -> "Timed out"
             is kotlinx.coroutines.TimeoutCancellationException -> "Timed out"
             is kotlinx.coroutines.CancellationException, is InterruptedException, is InterruptedIOException -> "Interrupted"
             else -> "Failed"

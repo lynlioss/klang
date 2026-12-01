@@ -26,6 +26,9 @@ internal class SourceStreams private constructor(private val context: Context) {
     private val accounts = mutableMapOf<String, Pair<Long, JSONObject>>()
     private val accountLock = Mutex()
     private val rejected = mutableSetOf<String>()
+    private val resolving = mutableMapOf<String, Int>()
+
+    @Synchronized fun isResolving(identity: String) = identity in resolving
     @Volatile private var playbackFailure: Pair<String, String>? = null
     fun failureFor(identity: String?) = playbackFailure?.takeIf { it.first == identity }?.second
     private var installed: Pair<Long, List<InstalledPlugin>>? = null
@@ -39,11 +42,19 @@ internal class SourceStreams private constructor(private val context: Context) {
     }
     suspend fun resolve(identity: String, playback: Boolean = false, trace: PlaybackAttempt? = null): JSONObject {
         if (!playback) return resolveStream(identity, false, null)
-        return preparation.prioritize(identity) {
-            try { resolveStream(identity, true, trace) }
-            catch (error: SourceServiceException) {
+        synchronized(this) { resolving[identity] = resolving.getOrDefault(identity, 0) + 1 }
+        try {
+            return preparation.prioritize(identity) {
+                withTimeoutOrNull(65_000) { resolveStream(identity, true, trace) } ?: throw SourceResolveTimeout()
+            }
+        } catch (error: java.io.IOException) {
+            if (error is SourceServiceException || error is SourceResolveTimeout)
                 playbackFailure = identity to error.message.orEmpty()
-                throw error
+            throw error
+        } finally {
+            synchronized(this) {
+                val remaining = resolving.getValue(identity) - 1
+                if (remaining == 0) resolving.remove(identity) else resolving[identity] = remaining
             }
         }
     }
