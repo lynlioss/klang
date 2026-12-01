@@ -248,6 +248,14 @@ internal class MusicSourceController(private val context: Context, private val s
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (e: Exception) { message(e.message ?: "Couldn't open the plugin's settings.") }
     }
+    suspend fun collectionHead(collection: SourceCollection): List<Track> {
+        val args = JSONObject().put("id", collection.id).put("offset", 0).put("limit", 3)
+        val page = call(collection.providerId, "lookup", args)
+        return page.optJSONArray("items")?.objects().orEmpty().take(3)
+            .filter { it.optString("kind") == "track" && it.optBoolean("available", true) }
+            .map { track(collection.providerId, it) }
+    }
+
     suspend fun collection(id: String, entityId: String): List<Track> {
         val items = mutableListOf<JSONObject>()
         var offset = 0

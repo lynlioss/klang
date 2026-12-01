@@ -2,6 +2,7 @@ package app.lynli.klang.plugins
 
 import android.content.Context
 import app.lynli.klang.playback.PlaybackAttempt
+import app.lynli.klang.playback.SourceAudioCache
 import app.lynli.klang.playback.measure
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
@@ -14,7 +15,14 @@ internal class SourceStreams private constructor(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val store = SourceMediaStore.get(context)
     private val requests = StreamRequests<JSONObject>(scope)
-    private val preparation = StreamPreparation(scope, { resolve(it) }, concurrency = 1, capacity = 4)
+    private val preparation = StreamPreparation(scope, prepare = { id ->
+        val storedKey = store.playbackCacheKey(id)
+        if (store.offlineUri(id) != null || (storedKey != null && SourceAudioCache.get(context).coverage(storedKey).complete)) {
+            System.currentTimeMillis() + 60_000
+        } else {
+            resolveStream(id, false, null).optLong("expiresAt", System.currentTimeMillis() + 60_000) - 30_000
+        }
+    })
     private val accounts = mutableMapOf<String, Pair<Long, JSONObject>>()
     private val accountLock = Mutex()
     private val rejected = mutableSetOf<String>()
@@ -30,6 +38,17 @@ internal class SourceStreams private constructor(private val context: Context) {
             ?: error("Enable this music source in Plugins, or download the song for offline playback.")
     }
     suspend fun resolve(identity: String, playback: Boolean = false, trace: PlaybackAttempt? = null): JSONObject {
+        if (!playback) return resolveStream(identity, false, null)
+        return preparation.prioritize(identity) {
+            try { resolveStream(identity, true, trace) }
+            catch (error: SourceServiceException) {
+                playbackFailure = identity to error.message.orEmpty()
+                throw error
+            }
+        }
+    }
+
+    private suspend fun resolveStream(identity: String, playback: Boolean, trace: PlaybackAttempt?): JSONObject {
         val plugin = trace.measure("Find installed source plugin") {
             provider(requireNotNull(java.net.URI(identity).rawAuthority))
         }
@@ -47,10 +66,13 @@ internal class SourceStreams private constructor(private val context: Context) {
         val revision = account.optString("revision").ifBlank { "public" }
         val playbackRevision = account.optString("playbackRevision").ifBlank { "default" }
         withContext(Dispatchers.IO) {
-            if (store.acceptAccount(plugin.manifest.id, revision, playbackRevision)) invalidate()
+            if (store.acceptAccount(plugin.manifest.id, revision, playbackRevision)) {
+                requests.invalidate()
+                SourceAudioCache.get(context).invalidate()
+            }
         }
         val key = "$identity|${plugin.manifest.version}|$revision|$playbackRevision"
-        // Playback never joins a speculative request the source may shed; prepared URLs still share the audio key.
+        // Reuse speculative work for the selected song and retry foreground if the source sheds it.
         var contactedPlugin = false
         val result = requests.get(key, playback) {
             contactedPlugin = true
@@ -60,13 +82,8 @@ internal class SourceStreams private constructor(private val context: Context) {
                 .put("playback", playback)
             if (refresh) args.put("refresh", true)
             if (trace != null) args.put("playbackDiagnostics", true)
-            val stream = try {
-                trace.measure("Wait for plugin stream response") {
-                    MusicSourceClient.call(context, plugin, "stream.resolve", args, trace?.pluginEvents())
-                }
-            } catch (error: SourceServiceException) {
-                if (playback) playbackFailure = identity to error.message.orEmpty()
-                throw error
+            val stream = trace.measure("Wait for plugin stream response") {
+                MusicSourceClient.call(context, plugin, "stream.resolve", args, trace?.pluginEvents())
             }
             MusicSourceProtocol.stream(stream)
             stream.put("_klangCacheKey", sourceAudioKey(key, stream))
@@ -83,13 +100,13 @@ internal class SourceStreams private constructor(private val context: Context) {
         if (playback) playbackFailure = null
         return JSONObject(result.toString())
     }
-    fun prepareIdentities(ids: List<String>) {
-        scope.launch {
-            preparation.offer(ids.filter { it.startsWith("klang-source:") && store.offlineUri(it) == null }.distinct().take(1), priority = true)
-        }
+    fun prepare(group: PreparationTarget, ids: List<String>) {
+        val limit = if (group == PreparationTarget.QUEUE) 2 else 3
+        preparation.replace(group, ids.asSequence().filter { it.startsWith("klang-source:") }.distinct().take(limit).toList())
     }
     fun buffering(value: Boolean, current: String? = null) {
         preparation.pause(value, keep = current)
+        if (value) SourceAudioCache.get(context).cancelPreparation()
     }
     @Synchronized fun reject(identity: String) {
         rejected.add(identity)
@@ -99,14 +116,14 @@ internal class SourceStreams private constructor(private val context: Context) {
         val previous = accounts[id]?.second
         if (previous != null && (previous.optString("revision") != account.optString("revision") ||
                 previous.optString("playbackRevision") != account.optString("playbackRevision"))) {
-            requests.invalidate(); preparation.clear(); rejected.clear()
-            app.lynli.klang.playback.SourceAudioCache.get(context).invalidate()
+            requests.invalidate(); preparation.reset(); rejected.clear()
+            SourceAudioCache.get(context).invalidate()
         }
         accounts[id] = System.currentTimeMillis() to JSONObject(account.toString())
     }
     @Synchronized fun invalidate() {
-        requests.invalidate(); preparation.clear(); accounts.clear(); rejected.clear(); installed = null; playbackFailure = null
-        app.lynli.klang.playback.SourceAudioCache.get(context).invalidate()
+        requests.invalidate(); preparation.reset(); accounts.clear(); rejected.clear(); installed = null; playbackFailure = null
+        SourceAudioCache.get(context).invalidate()
     }
     companion object {
         private var instance: SourceStreams? = null

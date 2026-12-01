@@ -59,7 +59,6 @@ class PlaybackService : MediaSessionService() {
     private var recoveryTask: Runnable? = null
     private var stableSince = 0L
     private var bufferingSince = 0L
-    private var lastPreparation = 0L
     private val routeCallback = object : MediaRouter2.ControllerCallback() {
         override fun onControllerUpdated(controller: MediaRouter2.RoutingController) { updateEqRoute() }
     }
@@ -165,11 +164,9 @@ class PlaybackService : MediaSessionService() {
                 saveQueue(); updateEqRoute()
                 if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
                     recovery.song(player.currentMediaItem?.mediaId)
-                    stableSince = 0; bufferingSince = 0; lastPreparation = 0
+                    stableSince = 0; bufferingSince = 0
                     recoveryTask?.let(handler::removeCallbacks); recoveryTask = null
                 }
-                if (events.contains(Player.EVENT_TIMELINE_CHANGED) || events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED) ||
-                    events.contains(Player.EVENT_REPEAT_MODE_CHANGED)) lastPreparation = 0
                 val id = player.currentMediaItem?.mediaId
                 if (id != diagnosticTrack) {
                     playbackDiagnostics.active(diagnosticTrack)?.finish("Switched songs")
@@ -236,19 +233,20 @@ class PlaybackService : MediaSessionService() {
     }
     private fun prepareUpcoming() {
         val streams = app.lynli.klang.plugins.SourceStreams.get(this)
+        val current = player.currentMediaItem?.mediaId
         val buffering = player.playbackState == Player.STATE_BUFFERING && player.playWhenReady
-        streams.buffering(buffering, player.currentMediaItem?.mediaId)
-        if (buffering || !player.playWhenReady) { SourceAudioCache.get(this).cancelPreparation(); return }
-        if (player.playbackState != Player.STATE_READY || System.currentTimeMillis() - lastPreparation < 5_000) return
-        lastPreparation = System.currentTimeMillis()
-        // Timeline navigation uses the actual shuffle/repeat order, never index + 1.
+        if (buffering) streams.buffering(true, current)
         val timeline = player.currentTimeline
+        // Media3 ignores repeat-one for manual skips. Still prepare the next two in shuffle order.
+        val repeat = if (player.repeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_OFF else player.repeatMode
         val ids = queuePreparation(player.currentMediaItemIndex, player.mediaItemCount,
-            { timeline.getNextWindowIndex(it, player.repeatMode, player.shuffleModeEnabled) },
-            { timeline.getPreviousWindowIndex(it, player.repeatMode, player.shuffleModeEnabled) })
-            .take(1).map { player.getMediaItemAt(it).mediaId }
-        streams.prepareIdentities(ids)
-        SourceAudioCache.get(this).prepare(ids)
+            { timeline.getNextWindowIndex(it, repeat, player.shuffleModeEnabled) },
+            previous = { -1 }, upcoming = 2, history = 0).map { player.getMediaItemAt(it).mediaId }
+        streams.prepare(app.lynli.klang.plugins.PreparationTarget.QUEUE, ids)
+        if (!buffering) streams.buffering(false)
+        val cache = SourceAudioCache.get(this)
+        if (player.playWhenReady && player.playbackState == Player.STATE_READY) cache.prepare(ids)
+        else cache.cancelPreparation()
     }
     private fun checkSourcePlayback() {
         val now = System.currentTimeMillis()
@@ -359,7 +357,10 @@ class PlaybackService : MediaSessionService() {
         handler.removeCallbacks(save)
         recoveryTask?.let(handler::removeCallbacks)
         SourceAudioCache.get(this).cancelPreparation()
-        app.lynli.klang.plugins.SourceStreams.get(this).buffering(false)
+        app.lynli.klang.plugins.SourceStreams.get(this).apply {
+            prepare(app.lynli.klang.plugins.PreparationTarget.QUEUE, emptyList())
+            buffering(false)
+        }
         router.unregisterControllerCallback(routeCallback)
         router.unregisterRouteCallback(discoveryCallback)
         extensions.close()

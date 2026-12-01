@@ -81,11 +81,11 @@ internal fun SourceConnectionCards(state: MusicState, model: MusicViewModel) {
 }
 
 @Composable
-internal fun MusicSourceOverlay(state: MusicState, model: MusicViewModel, player: () -> Unit) {
+internal fun MusicSourceOverlay(state: MusicState, model: MusicViewModel, canPrepare: Boolean, player: () -> Unit) {
     val destination by model.musicSources.destination.collectAsStateWithLifecycle()
     destination?.let { target ->
         Box(Modifier.fillMaxSize()) {
-            MusicSourceScreen(target, state, model) { model.musicSources.dismiss() }
+            MusicSourceScreen(target, state, model, canPrepare) { model.musicSources.dismiss() }
             if (state.current != null) Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
                 .widthIn(max = 520.dp).padding(horizontal = 16.dp, vertical = 8.dp)) { MiniPlayer(state, model, player) }
         }
@@ -94,7 +94,7 @@ internal fun MusicSourceOverlay(state: MusicState, model: MusicViewModel, player
 
 /** Reusable native renderer for every API 1 source; source-specific labels come from the manifest. */
 @Composable
-internal fun MusicSourceScreen(destination: SourceDestination, state: MusicState, model: MusicViewModel, back: () -> Unit) {
+internal fun MusicSourceScreen(destination: SourceDestination, state: MusicState, model: MusicViewModel, canPrepare: Boolean, back: () -> Unit) {
     val config by model.plugins.collectAsStateWithLifecycle()
     val catalog by model.pluginCatalog.collectAsStateWithLifecycle()
     val plugin = catalog.installed.firstOrNull { it.manifest.id == destination.providerId }?.manifest
@@ -185,11 +185,16 @@ internal fun MusicSourceScreen(destination: SourceDestination, state: MusicState
     }
     val items = page?.optJSONArray("items")?.jsonObjects().orEmpty()
     val playable = items.filter { it.optString("kind") == "track" && it.optBoolean("available", true) }.mapNotNull { tracks[it.optString("id")] }
+    var playedSelection by remember(entityId, canPrepare) { mutableStateOf(false) }
+    val collectionOpen = entityId != null && entity?.optString("id") == entityId &&
+        entity?.optString("kind") in setOf("playlist", "album")
+    PrepareTrackStreams(PreparationTarget.COLLECTION, playable, canPrepare && collectionOpen && !playedSelection)
     fun playCollection(selected: Int? = null, shuffled: Boolean = false) {
         if (playable.isEmpty()) return
         if (entityId != null) model.playSourceCollection(plugin.id, requireNotNull(entityId), playable, selected, shuffled,
             hasMore = page?.isNull("nextOffset") == false)
         else model.play(playable, selected, shuffled)
+        playedSelection = true
     }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxSize().systemBarsPadding()) {

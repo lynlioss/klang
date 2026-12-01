@@ -71,6 +71,7 @@ import app.lynli.klang.data.sameSong
 import app.lynli.klang.data.byIdentity
 import app.lynli.klang.data.Track
 import app.lynli.klang.plugins.PluginType
+import app.lynli.klang.plugins.PreparationTarget
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
@@ -110,6 +111,14 @@ fun KlangApp(state: MusicState, model: MusicViewModel, onPermission: () -> Unit,
     var lastCollection by remember { mutableStateOf<MusicCollection?>(null) }
     SideEffect { if (selectedCollection != null) lastCollection = selectedCollection }
     var expanded by rememberSaveable { mutableStateOf(false) }
+    val sourcePage by model.musicSources.destination.collectAsStateWithLifecycle()
+    val browseVisible = !expanded && !settings && !plugins && !settingsEq && !appIcon &&
+        !hiddenFiles && !addingMusic && !downloadingMusic && !creatingImportPlaylist
+    val mainPageVisible = browseVisible && sourcePage == null && collectionId == null
+    if (destination == 0 && mainPageVisible) PrepareSpotifyRecommendations(state.sourceHome, model)
+    PrepareTrackStreams(PreparationTarget.LIBRARY_COLLECTION,
+        selectedCollection?.takeIf { !it.artist }?.tracks.orEmpty(),
+        browseVisible && sourcePage == null && collectionId != null)
     val snack = remember { SnackbarHostState() }
     val pluginCatalog by model.pluginCatalog.collectAsStateWithLifecycle()
     val diagnosticsTrack by model.diagnosticsTrack.collectAsStateWithLifecycle()
@@ -175,7 +184,7 @@ fun KlangApp(state: MusicState, model: MusicViewModel, onPermission: () -> Unit,
                                 when (page) {
                                     0 -> HomeScreen(state, model, collections, { settings = true }, onPermission, addMusic,
                                         { destination = 2 }, ::openCollection, bottomSpace, { downloadingMusic = true })
-                                    1 -> SearchScreen(state, model, addMusic, bottomSpace, ::openCollection)
+                                    1 -> SearchScreen(state, model, addMusic, bottomSpace, mainPageVisible && destination == 1, ::openCollection)
                                     else -> LibraryScreen(state, model, { settings = true }, onPermission, addMusic,
                                         ::openCollection, bottomSpace, { downloadingMusic = true })
                                 }
@@ -233,7 +242,7 @@ fun KlangApp(state: MusicState, model: MusicViewModel, onPermission: () -> Unit,
                 exit = slideOutHorizontally(spring(0.8f, 200f)) { it } + fadeOut(Effects)) {
                 HiddenAudioScreen(state, model) { hiddenFiles = false }
             }
-            MusicSourceOverlay(state, model) { expanded = true }
+            MusicSourceOverlay(state, model, canPrepare = browseVisible) { expanded = true }
             AnimatedVisibility(expanded && state.current != null,
                 enter = slideInVertically(spring(0.8f, 200f)) { it } + fadeIn(Effects),
                 exit = slideOutVertically(spring(0.8f, 200f)) { it } + fadeOut(Effects)) {
@@ -337,12 +346,12 @@ internal fun AccessCard(permission: () -> Unit, import: () -> Unit) {
 
 @Composable
 private fun SearchScreen(state: MusicState, model: MusicViewModel, import: () -> Unit, bottom: Dp,
-    openCollection: (MusicCollection) -> Unit) {
+    canPrepare: Boolean, openCollection: (MusicCollection) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableIntStateOf(0) }
     val config by model.plugins.collectAsStateWithLifecycle()
-    var remote by remember { mutableStateOf<app.lynli.klang.plugins.SourceSearchPage?>(null) }
-    var searching by remember { mutableStateOf(false) }
+    var remote by remember(query, filter, config.enabled) { mutableStateOf<app.lynli.klang.plugins.SourceSearchPage?>(null) }
+    var searching by remember(query, filter, config.enabled) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val kinds = listOf("all", "track", "album", "artist", "playlist", "favorites")
     LaunchedEffect(query, filter, config.enabled) {
@@ -355,6 +364,7 @@ private fun SearchScreen(state: MusicState, model: MusicViewModel, import: () ->
             remote = model.musicSources.search(query.trim(), kinds[filter])
         } finally { searching = false }
     }
+    var playedSelection by remember(query.trim(), filter, canPrepare) { mutableStateOf(false) }
     val local = remember(state.tracks, state.favorites, query, filter) {
         state.tracks.filter { (filter != 5 || it.id in state.favorites) &&
             (query.isBlank() || "${it.title} ${it.artist} ${it.album}".contains(query.trim(), ignoreCase = true)) }
@@ -362,6 +372,8 @@ private fun SearchScreen(state: MusicState, model: MusicViewModel, import: () ->
     val found = remember(local, remote, filter) {
         if (filter !in listOf(0, 1, 5)) emptyList() else model.musicSources.unify(local + remote?.tracks.orEmpty())
     }
+    PrepareTrackStreams(PreparationTarget.SEARCH, found,
+        canPrepare && query.isNotBlank() && filter in 0..1 && !playedSelection)
     val collections = remember(state.tracks, state.sourceCollections, state.playlists, remote, query, filter) {
         if (query.isBlank() || filter in listOf(1, 5)) emptyList() else {
             val native = (albumCollections(state.tracks) + artistCollections(state.tracks) +
@@ -393,7 +405,10 @@ private fun SearchScreen(state: MusicState, model: MusicViewModel, import: () ->
         }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = bottom)) {
             items(found, key = { it.id }) { track -> TrackRow(track, state, model,
-                { model.play(found, found.indexOf(track)) }, Modifier.animateItem()) }
+                {
+                    model.play(found, found.indexOf(track))
+                    playedSelection = true
+                }, Modifier.animateItem()) }
             items(collections, key = { "collection:${it.id}" }) { collection ->
                 PlaylistListItem(collection, Modifier.animateItem()) { openCollection(collection) }
             }

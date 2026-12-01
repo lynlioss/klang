@@ -233,7 +233,7 @@ internal fun CollectionScreen(collection: MusicCollection, state: MusicState, mo
     player: () -> Unit, back: () -> Unit) {
     if (collection.source != null) {
         Box(Modifier.fillMaxSize()) {
-            MusicSourceScreen(app.lynli.klang.plugins.SourceDestination(collection.source.providerId, collection.source.id), state, model, back)
+            MusicSourceScreen(app.lynli.klang.plugins.SourceDestination(collection.source.providerId, collection.source.id), state, model, canPrepare = false, back = back)
             if (state.current != null) Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
                 .widthIn(max = 520.dp).padding(16.dp)) { MiniPlayer(state, model, player) }
         }

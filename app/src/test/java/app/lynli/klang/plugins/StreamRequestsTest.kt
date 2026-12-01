@@ -24,7 +24,7 @@ class StreamRequestsTest {
             val load: suspend () -> PreparedStream<String> = { calls++; opened.complete(Unit); PreparedStream(response.await(), 100_000) }
             val preparation = async(start = CoroutineStart.UNDISPATCHED) { streams.get("song", load = load) }
             opened.await()
-            val playback = async(start = CoroutineStart.UNDISPATCHED) { streams.get("song", load = load) }
+            val playback = async(start = CoroutineStart.UNDISPATCHED) { streams.get("song", playback = true, load = load) }
             preparation.cancelAndJoin()
             assertTrue(playback.isActive)
             response.complete("audio")
@@ -59,42 +59,25 @@ class StreamRequestsTest {
         } finally { scope.cancel() }
     }
 
-    @Test fun pageChangesRetainWorkAndQueuePreparationHasPriorityWithinBounds() = runBlocking {
+    @Test fun playbackRetriesAShedSpeculativeRequestAsForeground() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-        try { withTimeout(5_000) {
-            val started = mutableListOf<String>()
-            val gates = (listOf("a", "b", "c", "d")).associateWith { CompletableDeferred<Unit>() }
-            val preparation = StreamPreparation(scope, { id -> started += id; gates.getValue(id).await() }, concurrency = 1, capacity = 2)
-            preparation.offer(listOf("a", "b"))
-            preparation.offer(listOf("b", "c"))
-            preparation.offer(listOf("d"), priority = true)
-            assertEquals(listOf("a"), started)
-            gates.getValue("a").complete(Unit)
-            yield()
-            assertEquals(listOf("a", "d"), started)
-            gates.getValue("d").complete(Unit)
-            yield()
-            assertEquals(listOf("a", "d", "b"), started)
-            preparation.clear()
-        } } finally { scope.cancel() }
-    }
-    @Test fun bufferingKeepsTappedSongsPreparationAndYieldsOtherWorkers() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-        try { withTimeout(5_000) {
-            val started = mutableListOf<String>()
-            val cancelled = mutableListOf<String>()
-            val preparation = StreamPreparation(scope, { id ->
-                started += id
-                try { awaitCancellation() } finally { cancelled += id }
-            })
-            preparation.offer(listOf("tapped", "other"))
-            preparation.pause(true, keep = "tapped")
-            assertEquals(listOf("other"), cancelled)
-            preparation.offer(listOf("later"))
-            assertEquals(listOf("tapped", "other"), started)
-            preparation.pause(false)
-            assertEquals(listOf("tapped", "other", "other"), started)
-            preparation.clear()
-        } } finally { scope.cancel() }
+        try {
+            supervisorScope {
+                val requests = StreamRequests<String>(scope, now = { 0 })
+                val gate = CompletableDeferred<Unit>()
+                val speculative = async(start = CoroutineStart.UNDISPATCHED) {
+                    requests.get("song") {
+                        gate.await()
+                        throw SourceServiceException("Busy", retryable = true)
+                    }
+                }
+                val foreground = async(start = CoroutineStart.UNDISPATCHED) {
+                    requests.get("song", playback = true) { PreparedStream("foreground", 100_000) }
+                }
+                gate.complete(Unit)
+                assertEquals("foreground", foreground.await())
+                assertTrue(runCatching { speculative.await() }.exceptionOrNull() is SourceServiceException)
+            }
+        } finally { scope.cancel() }
     }
 }

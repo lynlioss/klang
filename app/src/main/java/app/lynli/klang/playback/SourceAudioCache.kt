@@ -7,6 +7,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.*
 import app.lynli.klang.plugins.StreamPreparation
+import app.lynli.klang.plugins.PreparationTarget
 import app.lynli.klang.plugins.SourceMediaStore
 import kotlinx.coroutines.*
 import java.io.File
@@ -22,9 +23,7 @@ internal class SourceAudioCache private constructor(private val context: Context
                 .forEach(stored::removeResource)
         }
     }
-    private val preparation = StreamPreparation(scope, { prefetch(it) }, concurrency = 1, capacity = 4)
-    private val recent = mutableMapOf<String, Long>()
-    private var generation = 0L
+    private val preparation = StreamPreparation(scope, { prefetch(it) }, concurrency = 1)
 
     fun factory(upstream: DataSource.Factory): CacheDataSource.Factory = CacheDataSource.Factory()
         .setCache(cache).setUpstreamDataSourceFactory(upstream)
@@ -33,27 +32,19 @@ internal class SourceAudioCache private constructor(private val context: Context
 
     /** A single bounded reader prepares only the next queued song, pausing while playback buffers. */
     fun prepare(ids: List<String>) {
-        val now = System.currentTimeMillis()
-        val targets = synchronized(this) {
-            recent.entries.removeAll { now - it.value > 60_000 }
-            ids.distinct().filter { it.startsWith("klang-source:") && it !in recent }.take(1)
-        }
+        preparation.replace(PreparationTarget.QUEUE, ids.filter { it.startsWith("klang-source:") }.take(1))
         preparation.pause(false)
-        preparation.offer(targets, priority = true)
     }
-    private suspend fun prefetch(id: String) {
-        if (SourceMediaStore.get(context).offlineUri(id) != null) return
-        val captured = synchronized(this) { generation }
+
+    private suspend fun prefetch(id: String): Long {
         val store = SourceMediaStore.get(context)
         val savedKey = store.playbackCacheKey(id)
-        if (savedKey == null || !cache.isCached(savedKey, 0, PREFIX_BYTES)) {
+        if (store.offlineUri(id) == null && (savedKey == null || !cache.isCached(savedKey, 0, PREFIX_BYTES))) {
             val spec = DataSpec.Builder().setUri(id).setLength(PREFIX_BYTES).build()
             val reader = musicSourceDataSource(context, playback = false).createDataSource()
             runInterruptible { cacheAudioPrefix({ reader.open(spec) }, reader::read, reader::close, PREFIX_BYTES) }
         }
-        synchronized(this) {
-            if (captured == generation) recent[id] = System.currentTimeMillis()
-        }
+        return System.currentTimeMillis() + 60_000
     }
     fun register(id: String, key: String) {
         val provider = java.net.URI(id).rawAuthority ?: return
@@ -81,7 +72,10 @@ internal class SourceAudioCache private constructor(private val context: Context
         preparation.pause(true)
     }
 
-    @Synchronized fun invalidate() { generation++; recent.clear(); preparation.clear(); cancelPreparation() }
+    fun invalidate() {
+        cancelPreparation()
+        preparation.reset()
+    }
 
     companion object {
         private const val PREFIX_BYTES = 192L * 1024
