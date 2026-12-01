@@ -27,7 +27,7 @@ internal fun RecommendedPluginsScreen(model: MusicViewModel, complete: (() -> Un
             Text("Install app plugins from GitHub in your browser, then return here to enable them.", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             LazyColumn(Modifier.weight(1f).padding(top = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                listOf(Triple("spotify", "Spotify Sync", "Your Spotify library, YouTube Music and Qobuz playback, and offline downloads."),
+                listOf(Triple("spotify", "Sync", "Your Spotify library, YouTube Music and Qobuz playback, and offline downloads."),
                     Triple("music-import", "Music Import", "Songs, albums, EPs and playlists from music links."),
                     Triple("lrclib", "LRCLIB", "Synchronized lyrics for your music."),
                     Triple("klang-jam", "Jam", "Listen together with up to four people. Share a code and bring your music.")).forEach { (id, title, subtitle) ->
@@ -35,7 +35,7 @@ internal fun RecommendedPluginsScreen(model: MusicViewModel, complete: (() -> Un
                         Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
                             Column(Modifier.fillMaxWidth().padding(20.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    if (id == "spotify") Icon(painterResource(R.drawable.spotify), null, Modifier.size(24.dp))
+                                    if (id == "spotify") Icon(Icons.Rounded.Sync, null, Modifier.size(24.dp))
                                     Text(title, style = MaterialTheme.typography.titleLargeEmphasized)
                                 }
                                 Text(subtitle, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium,
@@ -44,7 +44,7 @@ internal fun RecommendedPluginsScreen(model: MusicViewModel, complete: (() -> Un
                                 val enabled = id in config.enabled
                                 Button({
                                     if (installed) model.enablePlugin(id, true)
-                                    else model.installRecommendedPlugin("https://github.com/lynlioss/${when (id) { "spotify" -> "klang-spotify"; "music-import" -> "music-import-klang"; "klang-jam" -> "klang-jam"; else -> "lrclib-klang" }}")
+                                    else model.installRecommendedPlugin("https://github.com/lynlioss/${when (id) { "spotify" -> "klang-sync"; "music-import" -> "music-import-klang"; "klang-jam" -> "klang-jam"; else -> "lrclib-klang" }}")
                                 }, enabled = !enabled && catalog.busyId == null, modifier = Modifier.padding(top = 16.dp)) {
                                     if (catalog.busyId == id || catalog.busyId == "recommended") LoadingIndicator(Modifier.size(24.dp))
                                     else Text(if (enabled) "Added" else if (installed) "Enable" else if (id == "lrclib") "Install" else "Open GitHub")

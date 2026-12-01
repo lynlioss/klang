@@ -25,6 +25,17 @@ class PluginManifestTest {
             assertThrows(IllegalArgumentException::class.java) { GitHubPluginRepo.parse(link) }
         }
     }
+    @Test fun syncRepositoryRenamePreservesLegacySubscriptionsAndEmbeddedManifests() {
+        val canonical = "https://github.com/lynlioss/klang-sync"
+        listOf("https://github.com/lynlioss/klang-spotify", "https://github.com/Lynlioss/Klang-Spotify.GIT/").forEach {
+            assertEquals(canonical, GitHubPluginRepo.parse(it).url)
+        }
+        assertEquals("https://github.com/another/klang-spotify", GitHubPluginRepo.parse("https://github.com/another/klang-spotify").url)
+        val legacy = PluginManifest.parse(File("src/test/resources/plugins/music-source.json").readText())
+        assertEquals(canonical, legacy.repository)
+        assertEquals("spotify", legacy.id)
+        assertEquals("io.github.lynlioss.klang.spotify", legacy.musicSource!!.packageName)
+    }
     @Test fun versionsRejectPrereleasesAndCompareNumerically() {
         assertTrue(PluginVersion.parse("1.10.0") > PluginVersion.parse("1.9.9"))
         assertThrows(IllegalArgumentException::class.java) { PluginVersion.parse("1.0.0-beta") }

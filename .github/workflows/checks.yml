@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       spotify_ref:
-        description: Spotify Sync commit or tag for an optional live Android playback test
+        description: Sync commit or tag for an optional live Android playback test
         required: false
         type: string
       playback_fixture:
@@ -57,7 +57,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
-          repository: lynlioss/klang-spotify
+          repository: lynlioss/klang-sync
           ref: ${{ inputs.spotify_ref }}
           path: spotify-plugin
       - uses: actions/setup-java@v4
