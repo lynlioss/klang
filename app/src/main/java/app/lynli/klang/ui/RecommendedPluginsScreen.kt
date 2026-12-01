@@ -35,7 +35,7 @@ internal fun RecommendedPluginsScreen(model: MusicViewModel, complete: (() -> Un
                         Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
                             Column(Modifier.fillMaxWidth().padding(20.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    if (id == "spotify") Icon(Icons.Rounded.Sync, null, Modifier.size(24.dp))
+                                    if (id == "spotify") Icon(Icons.Rounded.SyncAlt, null, Modifier.size(24.dp))
                                     Text(title, style = MaterialTheme.typography.titleLargeEmphasized)
                                 }
                                 Text(subtitle, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium,
