@@ -90,7 +90,7 @@ class MusicImportWorker(context: Context, params: WorkerParameters) : CoroutineW
             }
             currentCoroutineContext().ensureActive()
             val extension = result.getString("extension")
-            require(extension in setOf("mp3", "m4a", "opus", "ogg", "flac")) { "The plugin returned an unsupported file." }
+            require(extension in setOf("mp3", "m4a", "opus", "ogg", "flac", "mp4", "webm")) { "The plugin returned an unsupported file." }
             val audio = File(directory, "audio.$extension")
             require(output.renameTo(audio)) { "Couldn't save the downloaded file." }
             val metadata = result.optJSONObject("song")?.let(ImportCodec::readSong) ?: entry.song
@@ -106,7 +106,29 @@ class MusicImportWorker(context: Context, params: WorkerParameters) : CoroutineW
                 store.updateEntry(batchId, index) { it.copy(song = metadata, recording = result.stringOrNull("recording")) }
                 if (!store.beginSaving(batchId, index)) return@withLock
                 withContext(NonCancellable) {
-                    val track = repository.importDownload(audio)
+                    val payload = runCatching { org.json.JSONObject(metadata.payload) }.getOrDefault(org.json.JSONObject())
+                    val settings = applicationContext.getSharedPreferences("klang", Context.MODE_PRIVATE)
+                    val source = app.lynli.klang.data.Track(android.net.Uri.fromFile(audio), metadata.title, metadata.artist, metadata.album,
+                        metadata.durationMs, kind = if (payload.optString("kind") == "episode") app.lynli.klang.data.MediaKind.PODCAST else null,
+                        video = payload.optBoolean("video", extension in setOf("mp4", "webm")), artworkUrl = metadata.artwork,
+                        showId = payload.optString("showId"), description = payload.optString("description"),
+                        releaseDate = payload.optString("releaseDate"), episodeNumber = payload.optInt("episodeNumber"),
+                        seasonNumber = payload.optInt("seasonNumber"))
+                    val kind = app.lynli.klang.data.classifyMedia(source.durationMs,
+                        app.lynli.klang.data.PodcastPreferences(autoClassify = settings.getBoolean("podcastAutoClassify", true),
+                            thresholdMinutes = settings.getInt("podcastThreshold", 10)), source.kind)
+                    val track = if (kind == app.lynli.klang.data.MediaKind.PODCAST) {
+                        val retriever = android.media.MediaMetadataRetriever()
+                        try {
+                            retriever.setDataSource(audio.absolutePath)
+                            require((retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0) > 0) {
+                                "The downloaded episode isn't playable."
+                            }
+                        } finally { retriever.release() }
+                        app.lynli.klang.data.PodcastFiles(applicationContext).import(source, extension) { output ->
+                            audio.inputStream().use { it.copyTo(output) }
+                        }
+                    } else repository.importDownload(audio)
                     if (provider.manifest.musicSource != null) app.lynli.klang.plugins.SourceMediaStore.get(applicationContext)
                         .markOffline(batch.providerId, entry.song.sourceId, track.id)
                     store.complete(batchId, index, track.id)

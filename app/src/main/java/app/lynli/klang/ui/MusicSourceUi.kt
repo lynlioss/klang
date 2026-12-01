@@ -184,7 +184,7 @@ internal fun MusicSourceScreen(destination: SourceDestination, state: MusicState
         }
     }
     val items = page?.optJSONArray("items")?.jsonObjects().orEmpty()
-    val playable = items.filter { it.optString("kind") == "track" && it.optBoolean("available", true) }.mapNotNull { tracks[it.optString("id")] }
+    val playable = items.filter { it.optString("kind") == "track" && it.optBoolean("available", true) }.mapNotNull { tracks[it.optString("id")] }.filterNot { it.isPodcast }
     var playedSelection by remember(entityId, canPrepare) { mutableStateOf(false) }
     val collectionOpen = entityId != null && entity?.optString("id") == entityId &&
         entity?.optString("kind") in setOf("playlist", "album")
@@ -273,13 +273,13 @@ internal fun MusicSourceScreen(destination: SourceDestination, state: MusicState
                 items(items.size, key = { index -> items[index].optString("uid").takeIf { it.isNotBlank() && it != "null" } ?: "$index:${items[index].optString("id")}" }) { index ->
                     val item = items[index]
                     val track = tracks[item.optString("id")]
-                    if (item.optString("kind") == "track" && track != null) {
-                        val selected = items.take(index).count { it.optString("kind") == "track" && it.optBoolean("available", true) }
+                    if (item.optString("kind") == "track" && track != null && !track.isPodcast) {
+                        val selected = items.take(index).count { it.optString("kind") == "track" && it.optBoolean("available", true) && tracks[it.optString("id")]?.isPodcast != true }
                         SourceTrackRow(item, track, model, plugin.id, spec, state, { playCollection(selected) },
                             go = ::go, playlist = entity?.takeIf { it.optString("kind") == "playlist" && it.optBoolean("editable") },
                             moveBefore = items.getOrNull(index - 1)?.optString("uid"), moveAfter = items.getOrNull(index + 2)?.optString("uid"),
                             canUp = index > 0, canDown = index < items.lastIndex, change = ::change)
-                    } else CatalogEntityRow(item) { go(item.getString("id")) }
+                    } else if (track?.isPodcast != true && item.optString("kind") != "episode" && item.optString("kind") != "show") CatalogEntityRow(item) { go(item.getString("id")) }
                 }
                 if (!loading && items.isEmpty() && error == null) item { EmptyState("No songs yet", "Add songs or refresh this collection.") }
                 if (page != null && !page!!.isNull("nextOffset")) item {

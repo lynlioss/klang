@@ -16,6 +16,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.core.content.ContextCompat
 import app.lynli.klang.analytics.AnalyticsConsent
+import app.lynli.klang.data.*
 import app.lynli.klang.data.MusicRepository
 import app.lynli.klang.data.Track
 import app.lynli.klang.data.TrackDetails
@@ -67,9 +68,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 data class MusicState(
+    val podcasts: List<Track> = emptyList(),
+    val podcastPreferences: PodcastPreferences = PodcastPreferences(),
+    val podcastProgress: Map<String, EpisodeProgress> = emptyMap(),
+    val podcastShows: List<SourceCollection> = emptyList(),
     val tracks: List<Track> = emptyList(), val loading: Boolean = true,
     val busy: Boolean = false, val permission: Boolean = false,
     val current: Track? = null, val playing: Boolean = false, val connected: Boolean = false,
+    val videoAvailable: Boolean = false, val mediaReady: Boolean = false,
     val playWhenReady: Boolean = false, val buffering: Boolean = false, val hasPreviousTrack: Boolean = false, val hasNextTrack: Boolean = false,
     val position: Long = 0, val duration: Long = 0, val queue: List<Track> = emptyList(),
     val playbackDiscontinuity: Long = 0,
@@ -97,6 +103,9 @@ internal data class AudioDeletionState(val track: Track, val deleting: Boolean =
 
 class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = MusicRepository(application)
+    private val metadataStore = MediaMetadataStore(application)
+    private val podcastProgress = PodcastProgressStore.get(application)
+    internal val playbackPlayer: Player? get() = controller
     private val prefs = application.getSharedPreferences("klang", 0)
     private val analytics = (application as KlangApplication).analytics
     private val playlistStore = PlaylistStore(application)
@@ -120,6 +129,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val lyricsViewers = MutableStateFlow(0)
     private val lyricsRetry = MutableStateFlow(0)
     private val mutableState = MutableStateFlow(MusicState(
+        podcastPreferences = PodcastPreferences(prefs.getBoolean("podcastsEnabled", false),
+            prefs.getBoolean("podcastAutoClassify", true), prefs.getInt("podcastThreshold", 10)),
+        podcastProgress = podcastProgress.progress.value,
         onboardingComplete = prefs.getBoolean("onboardingComplete", false),
         analyticsConsent = analytics.consent,
         developerMode = prefs.getBoolean(app.lynli.klang.playback.DEVELOPER_MODE, false),
@@ -156,6 +168,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private var collectionQueueJob: Job? = null
     private var deviceTracks = emptyList<Track>()
     private var indexedTracks: List<Track>? = null
+    private var indexedPodcasts: List<Track>? = null
     private var indexedHidden: List<Track>? = null
     private var trackIndex = emptyMap<String, Track>()
     private val queueTracks = mutableMapOf<String, Track>()
@@ -187,6 +200,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     init {
+        viewModelScope.launch { podcastProgress.progress.collect { progress ->
+            mutableState.update { it.copy(podcastProgress = progress) }
+        } }
         viewModelScope.launch {
             app.lynli.klang.playback.SourcePlaybackNotices.failures.collect { (id, detail) ->
                 if (controller?.currentMediaItem?.mediaId == id) message(detail)
@@ -272,34 +288,37 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val snapshot = mutableState.value
         val enabled = musicSources.entries().map { it.manifest.id }.toSet()
         val savedFavorites = prefs.getStringSet("favorites", emptySet()).orEmpty().toSet()
-        val ids = (snapshot.playlists.flatMap { it.trackIds } + savedFavorites + favoriteOverrides.filterValues { it }.keys).distinct()
+        val ids = (prefs.getStringSet("podcastEpisodes", emptySet()).orEmpty() + snapshot.playlists.flatMap { it.trackIds } + savedFavorites + favoriteOverrides.filterValues { it }.keys).distinct()
         val (combined, retainedFavorites) = withContext(Dispatchers.IO) {
             val retained = ids.mapNotNull(musicSources::storedTrack).filter { track ->
                 retainSourceSong(track.offline, track.providerId in enabled,
                     runCatching { org.json.JSONObject(track.sourcePayload.orEmpty()).optString("accountRevision") }.getOrNull(),
                     track.providerId?.let(musicSources::accountRevision))
             }
-            musicSources.unify(deviceTracks + library.tracks + retained) to
+            musicSources.unify(deviceTracks + library.tracks + retained).map { metadataStore.apply(it, snapshot.podcastPreferences) } to
                 savedFavorites.filter { !it.startsWith("klang-source:") || retained.any { track -> track.id == it } }.toSet()
         }
         favoriteOverrides.entries.removeAll { (id, value) -> favoriteJobs[id]?.isActive != true && (id in library.favorites) == value }
         val rawFavorites = (retainedFavorites + library.favorites + favoriteOverrides.filterValues { it }.keys) - favoriteOverrides.filterValues { !it }.keys
         val favorites = rawFavorites + combined.filter { track -> track.identities.any { it in rawFavorites } }.flatMap { it.identities }
-        mutableState.update { state -> state.copy(tracks = combined.filterNot { it.id in state.hiddenIds },
+        mutableState.update { state -> state.copy(tracks = combined.filterNot { it.id in state.hiddenIds || it.isPodcast },
+            podcasts = combined.filter { it.id !in state.hiddenIds && it.isPodcast },
+            podcastShows = (library.collections + library.home).filter { it.kind == "show" }.distinctBy { it.identity },
             hiddenTracks = combined.filter { it.id in state.hiddenIds }, favorites = favorites,
-            sourceCollections = library.collections, sourceHome = library.home,
+            sourceCollections = library.collections.filter { it.kind != "show" }, sourceHome = library.home.filter { it.kind != "show" },
             sourceConnections = library.connections, sourceSyncing = library.syncing) }
     }
     fun refresh() {
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             try {
-                val all = repository.tracks()
+                val all = repository.tracks().map { metadataStore.apply(it, mutableState.value.podcastPreferences) }
                 deviceTracks = all
                 musicSources.updateDeviceLibrary(all)
                 // Local music is usable while the persisted source snapshot loads on an IO thread.
                 mutableState.update { state -> if (!state.loading) state else state.copy(
-                    tracks = all.filterNot { track -> track.id in state.hiddenIds },
+                    tracks = all.filterNot { track -> track.id in state.hiddenIds || track.isPodcast },
+                    podcasts = all.filter { track -> track.id !in state.hiddenIds && track.isPodcast },
                     hiddenTracks = all.filter { track -> track.id in state.hiddenIds }, loading = false,
                     permission = repository.hasLibraryPermission(), notificationPermission = hasNotificationPermission()) }
                 musicSources.reloadLibrary()
@@ -324,6 +343,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         prefs.edit().putStringSet("hiddenTracks", hidden).apply()
         mutableState.update { state -> state.copy(hiddenIds = hidden,
             tracks = state.tracks.filterNot { it.id == track.id },
+            podcasts = state.podcasts.filterNot { it.id == track.id },
             hiddenTracks = (state.hiddenTracks + track).distinctBy(Track::id)) }
         message("${track.title} hidden · restore it in Settings → Hidden audio files")
     }
@@ -385,7 +405,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         controller?.removeDeletedAudio(id)
         mutableAudioDeletion.value = null
         mutableState.update { state -> state.copy(
-            tracks = state.tracks.filterNot { it.id in ids }, hiddenTracks = state.hiddenTracks.filterNot { it.id in ids },
+            tracks = state.tracks.filterNot { it.id in ids }, podcasts = state.podcasts.filterNot { it.id in ids }, hiddenTracks = state.hiddenTracks.filterNot { it.id in ids },
             favorites = favorites, hiddenIds = hidden, playlists = playlists,
             current = state.current?.takeUnless { it.id in ids }, queue = state.queue.filterNot { it.id in ids }) }
         if (mutableState.value.queue.isEmpty()) sleep(0)
@@ -430,13 +450,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (!saved) message("Couldn't save your analytics choice. Please try again.")
     }
     fun appOpened() = analytics.appOpened()
-    fun importFiles(uris: List<Uri>) {
+    fun importFiles(uris: List<Uri>, podcasts: Boolean = false) {
         if (uris.isEmpty() || mutableState.value.busy) return
         viewModelScope.launch {
             mutableState.update { it.copy(busy = true) }
-            runCatching { repository.importFiles(uris) }.onSuccess { count ->
+            runCatching { repository.importFiles(uris, podcasts) }.onSuccess { count ->
                 analytics.capture(event = "music_imported", properties = mapOf("track_count" to count))
-                message("$count tracks added to Music/Klang")
+                message(if (podcasts) "$count episodes added" else "$count files added")
             }.onFailure { message("Import stopped: ${it.localizedMessage}. Any completed files are in your library.") }
             mutableState.update { it.copy(busy = false) }; refresh()
         }
@@ -447,7 +467,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         collectionQueueJob?.cancel()
         val jamStart = collectionPlaybackStart(tracks.size, index, sourceId, shuffled)
         val jamOffset = (jamStart.index - 16).coerceIn(0, (tracks.size - 32).coerceAtLeast(0))
-        if (app.lynli.klang.plugins.ExtensionRuntime.active?.routeSelection(tracks.drop(jamOffset).take(32).map { it.mediaItem() }, "replace", jamStart.index - jamOffset) == true) {
+        if (!tracks[jamStart.index].isPodcast && app.lynli.klang.plugins.ExtensionRuntime.active?.routeSelection(tracks.drop(jamOffset).take(32).map { it.mediaItem() }, "replace", jamStart.index - jamOffset) == true) {
             app.lynli.klang.plugins.ExtensionRuntime.active?.routeControl("shuffle", org.json.JSONObject().put("enabled", jamStart.shuffle))
             return
         }
@@ -458,7 +478,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val start = collectionPlaybackStart(tracks.size, index, sourceId, shuffled)
         playbackDiagnostics.begin(tracks[start.index].id, "Song selected")
         SourceStreams.get(getApplication()).buffering(true, tracks[start.index].id)
-        player.setMediaItems(tracks.map { it.mediaItem().withPlaybackSource(sourceId) }, start.index, 0)
+        val selected = tracks[start.index]
+        val resume = if (selected.isPodcast) selected.identities.mapNotNull { podcastProgress.progress.value[it] }.maxByOrNull { it.updatedAt }?.resumeMs ?: 0 else 0
+        player.setPlaybackSpeed(if (selected.isPodcast) prefs.getFloat("podcastSpeed", 1f) else 1f)
+        player.repeatMode = Player.REPEAT_MODE_OFF
+        player.setMediaItems(tracks.map { it.mediaItem().withPlaybackSource(sourceId) }, start.index, resume)
         player.shuffleModeEnabled = start.shuffle
         player.prepare(); player.play(); syncPlayer()
         analytics.capture(event = "playback_started", properties = mapOf(
@@ -509,6 +533,58 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 playbackDiagnostics.begin(player.currentMediaItem?.mediaId, "Play pressed")
             player.togglePlayback()
         }
+    }
+    fun podcastSettings(enabled: Boolean = state.value.podcastPreferences.enabled,
+        autoClassify: Boolean = state.value.podcastPreferences.autoClassify,
+        thresholdMinutes: Int = state.value.podcastPreferences.thresholdMinutes) {
+        val settings = PodcastPreferences(enabled, autoClassify, thresholdMinutes.coerceIn(1, 240))
+        prefs.edit().putBoolean("podcastsEnabled", settings.enabled).putBoolean("podcastAutoClassify", settings.autoClassify)
+            .putInt("podcastThreshold", settings.thresholdMinutes).apply()
+        mutableState.update { it.copy(podcastPreferences = settings) }
+        if (!enabled && state.value.current?.isPodcast == true) controller?.let { it.pause(); it.clearMediaItems(); syncPlayer() }
+        refresh()
+    }
+    suspend fun editableMetadata(track: Track): EditableMetadata = metadataStore.apply(repository.editable(track), state.value.podcastPreferences).editableMetadata()
+    suspend fun importMetadataArtwork(uri: Uri): String = withContext(Dispatchers.IO) {
+        val context = getApplication<Application>()
+        val bytes = requireNotNull(context.contentResolver.openInputStream(uri)).use { it.readNBytes(8 * 1024 * 1024 + 1) }
+        require(bytes.size <= 8 * 1024 * 1024) { "Choose an image smaller than 8 MB" }
+        val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        require(options.outWidth > 0 && options.outHeight > 0) { "Choose an image file" }
+        val directory = java.io.File(context.filesDir, "metadata-artwork").apply { mkdirs() }
+        val file = java.io.File(directory, "${java.util.UUID.randomUUID()}.image")
+        file.writeBytes(bytes)
+        Uri.fromFile(file).toString()
+    }
+    fun saveMetadata(track: Track, metadata: EditableMetadata) {
+        metadataStore.save(track, metadata)
+        val edited = metadataStore.apply(track, state.value.podcastPreferences)
+        queueTracks[track.id] = edited
+        val player = controller
+        if (player != null) for (index in 0 until player.mediaItemCount) {
+            if (player.getMediaItemAt(index).mediaId == track.id)
+                player.replaceMediaItem(index, edited.mediaItem().withPlaybackSource(player.playbackSourceOrNull()))
+        }
+        refresh()
+    }
+    fun rememberPodcastEpisodes(episodes: List<Track>) {
+        val ids = prefs.getStringSet("podcastEpisodes", emptySet()).orEmpty() + episodes.map { it.id }
+        prefs.edit().putStringSet("podcastEpisodes", ids).apply()
+        mutableState.update { state -> state.copy(podcasts = (state.podcasts + episodes).distinctBy(Track::id).filterNot { it.id in state.hiddenIds }) }
+    }
+    fun playPodcast(episode: Track, episodes: List<Track> = listOf(episode)) {
+        if (!state.value.podcastPreferences.enabled) podcastSettings(enabled = true)
+        val queue = episodes.filter { it.isPodcast }
+        val index = queue.indexOfFirst { it.id == episode.id }
+        if (index >= 0) play(queue, index, sourceId = "podcast:${episode.podcastShowKey}")
+    }
+    fun skipPodcast(milliseconds: Long) = seek((playbackPosition() + milliseconds)
+        .coerceIn(0, state.value.duration.coerceAtLeast(0)))
+    fun podcastSpeed(speed: Float) {
+        val value = speed.coerceIn(.5f, 3f)
+        prefs.edit().putFloat("podcastSpeed", value).apply()
+        controller?.setPlaybackSpeed(value)
     }
     fun next() { controller?.seekToNextMediaItem() }
     fun previous() { controller?.let { if (it.currentPosition > 3000) it.seekTo(0) else it.seekToPreviousMediaItem() } }
@@ -792,16 +868,18 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
     private fun track(item: MediaItem): Track {
         val state = mutableState.value
-        if (indexedTracks !== state.tracks || indexedHidden !== state.hiddenTracks) {
-            indexedTracks = state.tracks; indexedHidden = state.hiddenTracks
-            trackIndex = (state.tracks + state.hiddenTracks + deviceTracks).byIdentity()
+        if (indexedTracks !== state.tracks || indexedHidden !== state.hiddenTracks || indexedPodcasts !== state.podcasts) {
+            indexedTracks = state.tracks; indexedHidden = state.hiddenTracks; indexedPodcasts = state.podcasts
+            trackIndex = (state.tracks + state.podcasts + state.hiddenTracks + deviceTracks).byIdentity()
         }
         trackIndex[item.mediaId]?.let { return if (it.id == item.mediaId) it else it.copy(uri = Uri.parse(item.mediaId), aliases = it.identities) }
         return queueTracks.getOrPut(item.mediaId) {
-            musicSources.storedTrack(item.mediaId) ?: Track(
+            musicSources.storedTrack(item.mediaId)?.let { metadataStore.apply(it, state.podcastPreferences) } ?: Track(
                 app.lynli.klang.plugins.ExtensionRuntime.active?.audioUri(item.mediaId) ?: Uri.parse(item.mediaId),
                 item.mediaMetadata.title?.toString() ?: "Untitled", item.mediaMetadata.artist?.toString() ?: "Unknown artist",
-                item.mediaMetadata.albumTitle?.toString() ?: "Unknown album", item.mediaMetadata.extras?.getLong("durationMs") ?: 0)
+                item.mediaMetadata.albumTitle?.toString() ?: "Unknown album", item.mediaMetadata.extras?.getLong("durationMs") ?: 0,
+                kind = if (item.mediaMetadata.extras?.getBoolean("podcast") == true) MediaKind.PODCAST else null,
+                video = item.mediaMetadata.extras?.getBoolean("video") == true)
         }
     }
     private fun syncPlayer() {
@@ -821,7 +899,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         mutableState.update { it.copy(connected = true, playbackSource = player.playbackSourceOrNull(),
             current = player.currentMediaItem?.takeUnless { item -> item.mediaId in deletedAudioIds }?.let(::track),
             playWhenReady = player.playWhenReady, hasPreviousTrack = player.hasPreviousMediaItem(), hasNextTrack = player.hasNextMediaItem(),
-            buffering = player.playbackState == Player.STATE_BUFFERING,
+            buffering = player.playbackState == Player.STATE_BUFFERING, mediaReady = player.playbackState == Player.STATE_READY,
+            videoAvailable = player.currentTracks.groups.any { group -> group.type == androidx.media3.common.C.TRACK_TYPE_VIDEO && group.isSelected },
             queueIndex = player.currentMediaItemIndex, playing = player.isPlaying, position = player.currentPosition.coerceAtLeast(0),
             duration = player.duration.takeIf { value -> value > 0 } ?: player.currentMediaItem?.mediaMetadata?.extras?.getLong("durationMs") ?: 0,
             queue = shownQueue,

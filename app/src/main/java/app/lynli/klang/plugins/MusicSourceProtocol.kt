@@ -29,7 +29,7 @@ internal object MusicSourceProtocol {
         }
         for (index in 0 until items.length()) {
             val item = items.getJSONObject(index)
-            require(item.getString("kind") in setOf("track", "album", "artist", "playlist", "folder"))
+            require(item.getString("kind") in setOf("track", "album", "artist", "playlist", "folder", "show", "episode"))
             require(item.getString("id").length in 1..1024 && item.getString("title").length in 1..1000)
         }
         return result

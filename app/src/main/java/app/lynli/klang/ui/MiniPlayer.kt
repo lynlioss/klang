@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -42,6 +43,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun MiniPlayer(state: MusicState, model: MusicViewModel, expand: () -> Unit) {
     val track = state.current ?: return
+    if (track.isPodcast) { PodcastMiniPlayer(state, model, expand); return }
     val latestState by rememberUpdatedState(state)
     val scope = rememberCoroutineScope()
     val settleOffset = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
@@ -222,6 +224,28 @@ private fun MiniPlayerCard(track: Track, state: MusicState, model: MusicViewMode
             LinearProgressIndicator(progress = {
                 if (state.duration > 0) (state.position.toFloat() / state.duration).coerceIn(0f, 1f) else 0f
             }, modifier = Modifier.fillMaxWidth().height(2.dp), color = colors.primary, trackColor = Color.Transparent)
+        }
+    }
+}
+
+@Composable
+private fun PodcastMiniPlayer(state: MusicState, model: MusicViewModel, expand: () -> Unit) {
+    val track = state.current ?: return
+    Surface(onClick = expand, shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.secondaryContainer) {
+        Column {
+            Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Artwork(track, Modifier.size(48.dp).clip(MaterialTheme.shapes.medium))
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                    Text("${time(state.position)} / ${time(state.duration)}", style = MaterialTheme.typography.bodySmall)
+                }
+                IconButton({ model.skipPodcast(-15_000) }) {
+                    Icon(androidx.compose.ui.graphics.vector.ImageVector.vectorResource(app.lynli.klang.R.drawable.replay_15), "Back 15 seconds")
+                }
+                FilledIconButton(model::togglePlay) {
+                    Icon(if (state.playWhenReady) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (state.playWhenReady) "Pause" else "Play")
+                }
+            }
         }
     }
 }

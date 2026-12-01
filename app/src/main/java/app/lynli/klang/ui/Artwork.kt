@@ -79,7 +79,11 @@ internal object ArtworkStore {
             val decoded = runCatching {
                 val retriever = MediaMetadataRetriever()
                 val bytes = try {
-                    if (track.artworkUrl != null) {
+                    if (track.artworkUrl != null && Uri.parse(track.artworkUrl).scheme in setOf("file", "content")) {
+                        context.contentResolver.openInputStream(Uri.parse(track.artworkUrl))?.use { input ->
+                            input.readNBytes(8 * 1024 * 1024 + 1).also { require(it.size <= 8 * 1024 * 1024) }
+                        }
+                    } else if (track.artworkUrl != null) {
                         val connection = java.net.URI(track.artworkUrl).toURL().openConnection() as java.net.HttpURLConnection
                         try {
                             connection.connectTimeout = 10_000; connection.readTimeout = 15_000

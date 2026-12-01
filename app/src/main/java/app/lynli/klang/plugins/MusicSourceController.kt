@@ -87,7 +87,8 @@ internal class MusicSourceController(private val context: Context, private val s
                     reloadLibrary()
                     if (!connected) continue
                     val revision = account.optString("revision", "public")
-                    if ("catalog.library" in spec.capabilities) for (kind in listOf("track", "playlist", "album", "artist", "folder")) {
+                    if ("catalog.library" in spec.capabilities) for (kind in (listOf("track", "playlist", "album", "artist", "folder") +
+                        if ("catalog.podcasts" in spec.capabilities) listOf("show", "episode") else emptyList())) {
                         try {
                             val items = readPages(manifest.id, "library", JSONObject().put("kind", kind), revision)
                             withContext(Dispatchers.IO) { store.replaceLibrary(manifest, kind, items, revision) }
@@ -131,12 +132,13 @@ internal class MusicSourceController(private val context: Context, private val s
             (offsets == null || it.manifest.id in offsets) }.map { plugin -> async {
             val id = plugin.manifest.id
             try {
+                if (kind == "podcast" && "catalog.podcasts" !in requireNotNull(plugin.manifest.musicSource).capabilities) return@async SourceSearchPage(emptyList(), emptyList(), emptyMap(), emptyList())
                 val args = JSONObject().put("query", query).put("kind", kind).put("offset", offsets?.get(id) ?: 0).put("limit", 20)
                 val result = if (cachedOnly) cached(id, "search", args) ?: return@async SourceSearchPage(emptyList(), emptyList(), emptyMap(), emptyList())
                     else call(id, "search", args)
                 val items = result.getJSONArray("items").objects()
-                SourceSearchPage(items.filter { it.optString("kind") == "track" && it.optBoolean("available", true) }.map { track(id, it) },
-                    items.filter { it.optString("kind") != "track" }.map { sourceCollection(id, it) },
+                SourceSearchPage(items.filter { it.optString("kind") in setOf("track", "episode") && it.optBoolean("available", true) }.map { track(id, it) },
+                    items.filter { it.optString("kind") !in setOf("track", "episode") }.map { sourceCollection(id, it) },
                     if (result.isNull("nextOffset")) emptyMap() else mapOf(id to result.getInt("nextOffset")),
                     listOfNotNull(result.optString("notice").takeIf { it.isNotBlank() }))
             } catch (cancelled: CancellationException) { throw cancelled } catch (e: Exception) {
@@ -190,7 +192,7 @@ internal class MusicSourceController(private val context: Context, private val s
                 val revision = result.optString("accountRevision").ifBlank { store.accountRevision(id).orEmpty() }
                 result.optJSONArray("items")?.objects().orEmpty().forEach { item ->
                     if (revision.isNotBlank()) item.put("accountRevision", revision)
-                    if (item.optString("kind") == "track") store.track(plugin.manifest, item)
+                    if (item.optString("kind") in setOf("track", "episode")) store.track(plugin.manifest, item)
                 }
                 // Large pages still render, but only bounded pages enter the offline catalog cache.
                 if (result.toString().toByteArray().size <= 256_000) store.cache(id, cacheArgs, result)
@@ -201,7 +203,12 @@ internal class MusicSourceController(private val context: Context, private val s
             cached?.put("notice", "Showing saved metadata. ${e.message.orEmpty().take(200)}") ?: throw e
         }
     }
-    suspend fun track(id: String, item: JSONObject): Track = withContext(Dispatchers.IO) { store.track(provider(id).manifest, item) }
+    suspend fun track(id: String, item: JSONObject): Track = withContext(Dispatchers.IO) {
+        val prefs = context.getSharedPreferences("klang", 0)
+        app.lynli.klang.data.MediaMetadataStore(context).apply(store.track(provider(id).manifest, item),
+            app.lynli.klang.data.PodcastPreferences(prefs.getBoolean("podcastsEnabled", false),
+                prefs.getBoolean("podcastAutoClassify", true), prefs.getInt("podcastThreshold", 10)))
+    }
     fun storedTrack(id: String): Track? = store.lookup(id)
     suspend fun cachedStatus(track: Track): SourceTrackStatus? = withContext(Dispatchers.IO) {
         if (track.providerId == null) null else sourceStatusWithCachedRecording(null, store.cachedRecording(track.id), track.shareUrl)
@@ -252,7 +259,7 @@ internal class MusicSourceController(private val context: Context, private val s
         val args = JSONObject().put("id", collection.id).put("offset", 0).put("limit", 3)
         val page = call(collection.providerId, "lookup", args)
         return page.optJSONArray("items")?.objects().orEmpty().take(3)
-            .filter { it.optString("kind") == "track" && it.optBoolean("available", true) }
+            .filter { it.optString("kind") in setOf("track", "episode") && it.optBoolean("available", true) }
             .map { track(collection.providerId, it) }
     }
 
@@ -268,7 +275,7 @@ internal class MusicSourceController(private val context: Context, private val s
             require(next > offset && next < 10_000) { "The source returned invalid collection pagination." }
             offset = next
         } while (true)
-        return items.filter { it.optString("kind") == "track" && it.optBoolean("available", true) }.map { track(id, it) }
+        return items.filter { it.optString("kind") in setOf("track", "episode") && it.optBoolean("available", true) }.map { track(id, it) }
     }
     suspend fun addToPlaylist(id: String, playlistId: String, ids: List<String>) {
         require(ids.size in 1..10_000)

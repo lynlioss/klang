@@ -9,9 +9,13 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.activity.compose.BackHandler
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -19,7 +23,13 @@ import app.lynli.klang.MusicState
 
 @Composable
 internal fun OnboardingScreen(state: MusicState, musicAccess: () -> Unit, notifications: () -> Unit,
-    chooseFiles: () -> Unit, complete: () -> Unit) {
+    chooseFiles: () -> Unit, podcasts: (Boolean) -> Unit, complete: () -> Unit) {
+    var podcastStep by rememberSaveable { mutableStateOf(false) }
+    BackHandler(podcastStep) { podcastStep = false }
+    if (podcastStep) {
+        PodcastOnboarding(state, podcasts, complete)
+        return
+    }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
@@ -39,7 +49,7 @@ internal fun OnboardingScreen(state: MusicState, musicAccess: () -> Unit, notifi
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(24.dp))
             }
-            Button(complete, Modifier.widthIn(max = 520.dp).fillMaxWidth().heightIn(min = 56.dp)) {
+            Button({ podcastStep = true }, Modifier.widthIn(max = 520.dp).fillMaxWidth().heightIn(min = 56.dp)) {
                 Text(if (state.permission || state.tracks.isNotEmpty()) "Start listening" else "Continue for now")
             }
         }
@@ -62,6 +72,30 @@ private fun PermissionCard(icon: ImageVector, title: String, description: String
                 Icon(Icons.Rounded.Check, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
                 Text("Allowed", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
             } else FilledTonalButton(request, Modifier.padding(top = 12.dp)) { Text(action) }
+        }
+    }
+}
+
+@Composable
+private fun PodcastOnboarding(state: MusicState, change: (Boolean) -> Unit, complete: () -> Unit) {
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.weight(1f).widthIn(max = 520.dp).fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.Center) {
+                Icon(PodcastIcon, null, Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary)
+                Text("A space for podcasts", Modifier.padding(top = 24.dp),
+                    style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                Text("Your shows and episodes, with their own place in Klang.", Modifier.padding(top = 12.dp, bottom = 32.dp),
+                    style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                ExperienceNavigation(state.podcastPreferences.enabled, 0, {})
+                Spacer(Modifier.height(32.dp))
+                ListItem(headlineContent = { Text("Enable podcasts") },
+                    trailingContent = { Switch(state.podcastPreferences.enabled, change, Modifier.semantics { contentDescription = "Enable podcasts" }) },
+                    colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow))
+            }
+            Button(complete, modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth().heightIn(min = 64.dp),
+                shapes = ButtonDefaults.shapes()) { Text("Continue", style = MaterialTheme.typography.titleMedium) }
         }
     }
 }

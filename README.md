@@ -20,7 +20,9 @@ A lightweight music player for Android, built with Material 3 Expressive.
 ## Features
 
 - Play local music with artwork and track details read from your files.
-- My Mix shuffles your whole library automatically. Delete audio files from Properties with confirmation.
+- Podcasts have a separate space for shows, episodes, listening progress and video playback. Enable it during onboarding or in Settings → Podcasts.
+- Edit descriptive metadata and choose Song or Podcast in Properties → Edit.
+- My Mix shuffles your music library automatically. Delete audio files from Properties with confirmation.
 - Import public Spotify and YouTube Music songs and playlists, with background progress, embedded artwork and original audio quality.
 - Create and manage playlists, and arrange the songs in any order.
 - Adjust the sound with a 10-band EQ, custom presets and separate speaker and Bluetooth settings.
@@ -35,6 +37,8 @@ A lightweight music player for Android, built with Material 3 Expressive.
 ## Get it
 
 Grab the latest build from the [releases page](https://github.com/lynlioss/klang/releases/latest).
+
+Read the [podcast guide](docs/podcasts.md) for podcast storage, classification and Sync support.
 
 Read the [music import guide](docs/music-imports.md) for source support and quality details.
 

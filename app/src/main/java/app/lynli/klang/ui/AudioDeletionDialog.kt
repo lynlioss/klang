@@ -44,8 +44,8 @@ internal fun AudioDeletionDialog(state: MusicState, model: MusicViewModel) {
             AlertDialog(onDismissRequest = model::cancelAudioDeletion,
                 shape = MaterialTheme.shapes.extraLarge,
                 icon = { Icon(Icons.Rounded.Delete, null) },
-                title = { Text("Delete audio file?") },
-                text = { Text("Permanently delete “${deletion.track.title}” from your device and remove it from your library and playlists?") },
+                title = { Text(if (deletion.track.isPodcast) "Delete episode file?" else "Delete audio file?") },
+                text = { Text(if (deletion.track.isPodcast) "Delete “${deletion.track.title}” from this device? You can download streamed episodes again." else "Permanently delete “${deletion.track.title}” from your device and remove it from your library and playlists?") },
                 dismissButton = { TextButton(model::cancelAudioDeletion) { Text("Cancel") } },
                 confirmButton = {
                     TextButton(model::confirmAudioDeletion,

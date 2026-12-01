@@ -112,7 +112,11 @@ internal class SourceMediaStore(private val context: Context) {
         sourceLabel = json.optString("linkLabel"), shareUrl = json.optString("url").takeIf { it.startsWith("https://") },
         artworkUrl = json.optString("artwork").takeIf { it.startsWith("https://") },
         sourcePayload = providerItem(json).toString(), offline = local != null, localUri = local,
-        aliases = local?.toString()?.let(::audioFileIds).orEmpty())
+        aliases = local?.toString()?.let(::audioFileIds).orEmpty(),
+        kind = if (json.optString("kind") == "episode") app.lynli.klang.data.MediaKind.PODCAST else null,
+        video = json.optBoolean("video"), showId = json.optString("showId"), description = json.optString("description"),
+        releaseDate = json.optString("releaseDate"), trackNumber = json.optInt("trackNumber"), discNumber = json.optInt("discNumber"),
+        episodeNumber = json.optInt("episodeNumber"), seasonNumber = json.optInt("seasonNumber"), explicit = json.optBoolean("explicit"))
     }
     fun lookup(key: String): Track? = if (!key.startsWith("klang-source:")) null else read(key)?.let { toTrack(key, it) }
     fun item(key: String): JSONObject = providerItem(read(key) ?: error("This song's catalog metadata is unavailable. Open it again in its music source."))
@@ -165,7 +169,14 @@ internal class SourceMediaStore(private val context: Context) {
         offlineChecks[key]?.takeIf { System.currentTimeMillis() - it.first < 10_000 }?.let { return it.second }
         val value = item.optString("offlineUri").takeIf { it.isNotBlank() }?.let { raw ->
         val uri = Uri.parse(raw)
-        if (uri.scheme != "content") null else runCatching { context.contentResolver.openFileDescriptor(uri, "r")?.use { uri } }.getOrNull()
+        when (uri.scheme) {
+            "file" -> runCatching {
+                val file = java.io.File(requireNotNull(uri.path))
+                if (file.canonicalFile.parentFile == app.lynli.klang.data.PodcastFiles(context).directory.canonicalFile && file.isFile) uri else null
+            }.getOrNull()
+            "content" -> runCatching { context.contentResolver.openFileDescriptor(uri, "r")?.use { uri } }.getOrNull()
+            else -> null
+        }
         }
         if (offlineChecks.size > 12_000) offlineChecks.entries.sortedBy { it.value.first }.take(2_000).forEach { offlineChecks.remove(it.key) }
         offlineChecks[key] = System.currentTimeMillis() to value
@@ -173,7 +184,9 @@ internal class SourceMediaStore(private val context: Context) {
     }
     @Synchronized
     fun markOffline(providerId: String, sourceId: String, uri: String) {
-        require(Uri.parse(uri).scheme == "content")
+        val parsed = Uri.parse(uri)
+        require(parsed.scheme == "content" || parsed.scheme == "file" &&
+            java.io.File(requireNotNull(parsed.path)).canonicalFile.parentFile == app.lynli.klang.data.PodcastFiles(context).directory.canonicalFile)
         val key = identity(providerId, sourceId)
         read(key)?.let { write(key, it.put("offlineUri", uri)) }
         val indexKey = "offline:$providerId"
@@ -217,7 +230,7 @@ internal class SourceMediaStore(private val context: Context) {
         check(revision == accountRevision(plugin.id)) { "The source account changed during synchronization." }
         val ids = items.distinctBy { it.getString("id") }.map { item ->
             val value = JSONObject(item.toString()).put("accountRevision", revision)
-            if (value.optString("kind") == "track") track(plugin, value)
+            if (value.optString("kind") in setOf("track", "episode")) track(plugin, value)
             else write("entity:${plugin.id}:$kind:${value.getString("id")}", value)
             value.getString("id")
         }
@@ -265,8 +278,8 @@ internal class SourceMediaStore(private val context: Context) {
         fun entities(kind: String) = providerIds.flatMap { providerId -> libraryIds(providerId, kind).mapNotNull { id ->
             read("entity:$providerId:$kind:$id")?.let { sourceCollection(providerId, it) }
         } }
-        return SourceLibrary(tracks = (offline.mapNotNull(::lookup) + savedTracks).distinctBy(Track::id), favorites = favorites,
-            collections = listOf("album", "playlist", "artist", "folder").flatMap(::entities).distinctBy { it.identity }, home = entities("home"))
+        return SourceLibrary(tracks = (offline.mapNotNull(::lookup) + savedTracks + providerIds.flatMap { id -> libraryIds(id, "episode").mapNotNull { lookup(identity(id, it)) } }).distinctBy(Track::id), favorites = favorites,
+            collections = listOf("album", "playlist", "artist", "folder", "show").flatMap(::entities).distinctBy { it.identity }, home = entities("home"))
             .also { cachedLibrary = providerIds.toSet() to it }
     }
     /** Upgrade files downloaded before the unified library had an explicit offline index. */
@@ -296,7 +309,7 @@ internal class SourceMediaStore(private val context: Context) {
     fun cache(providerId: String, args: JSONObject, result: JSONObject) = write(cacheKey(providerId, args), JSONObject(result.toString()).put("cacheProvider", providerId))
     fun cached(providerId: String, args: JSONObject) = read(cacheKey(providerId, args))
     companion object {
-        private val LIBRARY_KINDS = setOf("track", "album", "playlist", "artist", "folder", "home")
+        private val LIBRARY_KINDS = setOf("track", "album", "playlist", "artist", "folder", "home", "episode", "show")
         private val lock = Any()
         private var instance: SourceMediaStore? = null
         fun get(context: Context): SourceMediaStore = synchronized(lock) { instance ?: SourceMediaStore(context.applicationContext).also { instance = it } }

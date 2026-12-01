@@ -128,7 +128,7 @@ class PlaybackService : MediaSessionService() {
                 }
             }
         }
-        player = ExoPlayer.Builder(this, renderers).setLoadControl(androidx.media3.exoplayer.DefaultLoadControl.Builder()
+        player = ExoPlayer.Builder(this, renderers).setSeekBackIncrementMs(15_000).setSeekForwardIncrementMs(30_000).setLoadControl(androidx.media3.exoplayer.DefaultLoadControl.Builder()
             .setBufferDurationsMs(15_000, 50_000, 300, 1_500).build()).setMediaSourceFactory(
             androidx.media3.exoplayer.source.DefaultMediaSourceFactory(musicSourceDataSource(this))
                 .setLoadErrorHandlingPolicy(object : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(3) {
@@ -165,6 +165,18 @@ class PlaybackService : MediaSessionService() {
             }
         })
         player.addListener(object : Player.Listener {
+            override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                val item = oldPosition.mediaItem ?: return
+                if (item.mediaMetadata.extras?.getBoolean("podcast") == true) {
+                    val duration = item.mediaMetadata.extras?.getLong("durationMs") ?: 0
+                    app.lynli.klang.data.PodcastProgressStore.get(this@PlaybackService)
+                        .save(item.mediaId, oldPosition.positionMs, duration)
+                }
+            }
+            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                val podcast = mediaItem?.mediaMetadata?.extras?.getBoolean("podcast") == true
+                player.setPlaybackSpeed(if (podcast) getSharedPreferences("klang", MODE_PRIVATE).getFloat("podcastSpeed", 1f) else 1f)
+            }
             override fun onEvents(player: Player, events: Player.Events) {
                 if (events.contains(Player.EVENT_TIMELINE_CHANGED)) queueRevision++
                 saveQueue(); updateEqRoute()
@@ -333,6 +345,11 @@ class PlaybackService : MediaSessionService() {
         if (::extensions.isInitialized && extensions.ownsPlayback) return
         if (player.currentMediaItem?.localConfiguration?.uri?.scheme == "file" &&
             player.currentMediaItem?.localConfiguration?.uri?.path?.startsWith(java.io.File(cacheDir, "extensions").path) == true) return
+        val current = player.currentMediaItem
+        if (current?.mediaMetadata?.extras?.getBoolean("podcast") == true) {
+            app.lynli.klang.data.PodcastProgressStore.get(this).save(current.mediaId, player.currentPosition.coerceAtLeast(0),
+                player.duration.takeIf { it > 0 } ?: current.mediaMetadata.extras?.getLong("durationMs") ?: 0)
+        }
         val edit = getSharedPreferences("playback", MODE_PRIVATE).edit()
         if (savedQueueRevision != queueRevision) {
             savedQueueRevision = queueRevision
@@ -340,7 +357,10 @@ class PlaybackService : MediaSessionService() {
             for (i in 0 until player.mediaItemCount) {
                 val item = player.getMediaItemAt(i)
                 items.put(JSONObject().put("uri", item.mediaId).put("title", item.mediaMetadata.title)
-                    .put("artist", item.mediaMetadata.artist).put("album", item.mediaMetadata.albumTitle))
+                    .put("artist", item.mediaMetadata.artist).put("album", item.mediaMetadata.albumTitle)
+                    .put("podcast", item.mediaMetadata.extras?.getBoolean("podcast") == true)
+                    .put("video", item.mediaMetadata.extras?.getBoolean("video") == true)
+                    .put("duration", item.mediaMetadata.extras?.getLong("durationMs") ?: 0))
             }
             edit.putString("queue", items.toString())
         }
@@ -365,7 +385,9 @@ class PlaybackService : MediaSessionService() {
                 (0 until array.length()).map { i -> array.getJSONObject(i).let {
                     (app.lynli.klang.plugins.SourceMediaStore.get(this@PlaybackService).lookup(it.getString("uri")) ?:
                         Track(Uri.parse(it.getString("uri")), it.optString("title"), it.optString("artist"),
-                            it.optString("album"), 0)).mediaItem().withPlaybackSource(source)
+                            it.optString("album"), it.optLong("duration"),
+                            kind = if (it.optBoolean("podcast")) app.lynli.klang.data.MediaKind.PODCAST else null,
+                            video = it.optBoolean("video"))).mediaItem().withPlaybackSource(source)
                 }}
             }.getOrDefault(emptyList()) }
             restoringQueue = false

@@ -35,7 +35,9 @@ import kotlinx.coroutines.launch
 /** Indeterminate wavy progress becomes determinate, then a check; unresolved warnings persist. */
 @Composable
 internal fun DownloadStatusButton(controller: ImportController, open: () -> Unit) {
-    val batches by controller.store.batches.collectAsStateWithLifecycle()
+    val allBatches by controller.store.batches.collectAsStateWithLifecycle()
+    val preferences = podcastDownloadPreferences()
+    val batches = allBatches.map { it.copy(entries = it.entries.filter { entry -> !entry.song.isPodcast(preferences) }) }.filter { it.entries.isNotEmpty() }
     val pending = batches.any { it.pending }
     val warning = batches.any { it.warnings }
     val completed = batches.any { it.complete > 0 }
@@ -43,8 +45,12 @@ internal fun DownloadStatusButton(controller: ImportController, open: () -> Unit
     val motion = motionEnabled()
     val scheme = MaterialTheme.motionScheme
     LaunchedEffect(pending, warning, completed) {
-        if (!pending && !warning && completed) { delay(3_000); controller.store.clearFinished() }
-        else if (!pending && !warning && batches.isNotEmpty()) controller.store.clearFinished()
+        if (!pending && !warning && completed) { delay(3_000); allBatches.forEach { batch -> batch.entries.forEachIndexed { index, entry ->
+            if (!entry.song.isPodcast(preferences) && entry.phase == ImportPhase.COMPLETE) controller.store.dismissEntry(batch.id, index)
+        } } }
+        else if (!pending && !warning && batches.isNotEmpty()) allBatches.forEach { batch -> batch.entries.forEachIndexed { index, entry ->
+            if (!entry.song.isPodcast(preferences) && entry.phase == ImportPhase.COMPLETE) controller.store.dismissEntry(batch.id, index)
+        } }
     }
     AnimatedVisibility(pending || warning || completed,
         enter = fadeIn(if (motion) scheme.fastEffectsSpec() else snap()) + scaleIn(if (motion) scheme.fastSpatialSpec() else snap()),
@@ -168,22 +174,31 @@ internal fun MusicImportSheet(controller: ImportController, localFiles: () -> Un
 }
 
 @Composable
-internal fun DownloadProgressSheet(controller: ImportController, dismiss: () -> Unit) {
-    val batches by controller.store.batches.collectAsStateWithLifecycle()
+internal fun DownloadProgressSheet(controller: ImportController, podcasts: Boolean = false, dismiss: () -> Unit) {
+    val allBatches by controller.store.batches.collectAsStateWithLifecycle()
+    val preferences = podcastDownloadPreferences()
+    fun matches(entry: ImportEntry) = entry.phase != ImportPhase.CANCELLED && entry.song.isPodcast(preferences) == podcasts
+    val batches = allBatches.filter { it.entries.any(::matches) }
+    val selected = batches.flatMap { batch -> batch.entries.mapIndexedNotNull { index, entry ->
+        if (matches(entry)) Triple(batch.id, index, entry) else null
+    } }
+    fun act(action: (String, Int) -> Unit, predicate: (ImportEntry) -> Boolean) {
+        selected.filter { predicate(it.third) }.forEach { action(it.first, it.second) }
+    }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     var confirmDuplicateAll by remember { mutableStateOf(false) }
-    val failedCount = batches.sumOf { it.failed }
-    val duplicateCount = batches.sumOf { batch -> batch.entries.count { it.phase == ImportPhase.DUPLICATE } }
-    val completedCount = batches.sumOf { it.complete }
-    val finishedCount = batches.sumOf { batch -> batch.entries.count { it.phase.finished } }
+    val failedCount = selected.count { it.third.phase == ImportPhase.FAILED }
+    val duplicateCount = selected.count { it.third.phase == ImportPhase.DUPLICATE }
+    val completedCount = selected.count { it.third.phase == ImportPhase.COMPLETE }
+    val finishedCount = selected.count { it.third.phase.finished }
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = sheet, shape = KlangSheetShape,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         dragHandle = { BottomSheetDefaults.DragHandle(Modifier.padding(top = 10.dp)) }) {
         Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 16.dp, bottom = 24.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Downloads", Modifier.weight(1f), style = MaterialTheme.typography.headlineMediumEmphasized)
-                if (completedCount > 0) IconButton({ controller.store.clearFinishedEntries() }) {
+                if (completedCount > 0) IconButton({ act(controller.store::dismissEntry) { it.phase == ImportPhase.COMPLETE } }) {
                     Icon(Icons.Rounded.DoneAll, "Clear finished downloads")
                 }
                 IconButton({ scope.launch { sheet.hide(); dismiss() } }) { Icon(Icons.Rounded.Close, "Close downloads") }
@@ -192,7 +207,7 @@ internal fun DownloadProgressSheet(controller: ImportController, dismiss: () -> 
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (failedCount > 0) {
                     val height = ButtonDefaults.MediumContainerHeight
-                    FilledTonalButton({ controller.store.retryAll() },
+                    FilledTonalButton({ act(controller.store::retryEntry) { it.phase == ImportPhase.FAILED } },
                         modifier = Modifier.heightIn(min = height), shapes = ButtonDefaults.shapesFor(height),
                         contentPadding = ButtonDefaults.contentPaddingFor(height)) {
                         Icon(Icons.Rounded.Autorenew, null, Modifier.size(ButtonDefaults.SmallIconSize))
@@ -201,7 +216,7 @@ internal fun DownloadProgressSheet(controller: ImportController, dismiss: () -> 
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                if (finishedCount > 0) TextButton({ controller.store.dismissAll() }) {
+                if (finishedCount > 0) TextButton({ act(controller.store::dismissEntry) { it.phase.finished } }) {
                     Icon(Icons.Rounded.DeleteOutline, null, Modifier.size(ButtonDefaults.SmallIconSize))
                     Spacer(Modifier.width(ButtonDefaults.IconSpacing))
                     Text("Dismiss all")
@@ -211,15 +226,15 @@ internal fun DownloadProgressSheet(controller: ImportController, dismiss: () -> 
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 560.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(top = 16.dp)) {
                 batches.forEach { batch ->
-                    if (batch.entries.any { it.phase == ImportPhase.DUPLICATE }) item(key = "warning-${batch.id}") {
+                    if (batch.entries.any { matches(it) && it.phase == ImportPhase.DUPLICATE }) item(key = "warning-${batch.id}") {
                         Text(buildString {
-                            append("These songs are already on your device. Download only if you want another copy.")
+                            append(if (podcasts) "These episodes are already on this device." else "These songs are already on your device. Download only if you want another copy.")
                             if (duplicateCount > 1) append(" Hold “Download anyway” to decide for all duplicates at once.")
                         }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     val visible = batch.entries.indices.filter { index ->
                         val phase = batch.entries[index].phase
-                        phase != ImportPhase.CANCELLED && (phase != ImportPhase.COMPLETE || batch.pending || !batch.warnings)
+                        matches(batch.entries[index]) && phase != ImportPhase.CANCELLED && (phase != ImportPhase.COMPLETE || batch.pending || !batch.warnings)
                     }
                     items(visible, key = { "${batch.id}-$it" }) { index ->
                         val entry = batch.entries[index]
@@ -270,10 +285,10 @@ internal fun DownloadProgressSheet(controller: ImportController, dismiss: () -> 
             onDismissRequest = { confirmDuplicateAll = false },
             icon = { Icon(Icons.Rounded.Warning, null) },
             title = { Text("Download all duplicates?") },
-            text = { Text("$duplicateCount songs are already on this device. Downloading them all adds another copy of each.") },
+            text = { Text("$duplicateCount files are already on this device. Downloading them all adds another copy of each.") },
             confirmButton = {
                 TextButton({
-                    controller.store.resolveAllDuplicates(true)
+                    act({ id, index -> controller.store.resolveDuplicate(id, index, true) }) { it.phase == ImportPhase.DUPLICATE }
                     confirmDuplicateAll = false
                 }) { Text("Download all") }
             },
@@ -300,4 +315,11 @@ private fun DuplicateDownloadButton(onClick: () -> Unit, onLongClick: (() -> Uni
             Text("Download anyway", style = ButtonDefaults.textStyleFor(height))
         }
     }
+}
+
+@Composable
+private fun podcastDownloadPreferences(): app.lynli.klang.data.PodcastPreferences {
+    val prefs = LocalContext.current.getSharedPreferences("klang", 0)
+    return app.lynli.klang.data.PodcastPreferences(autoClassify = prefs.getBoolean("podcastAutoClassify", true),
+        thresholdMinutes = prefs.getInt("podcastThreshold", 10))
 }

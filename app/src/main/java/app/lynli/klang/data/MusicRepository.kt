@@ -36,13 +36,30 @@ data class Track(
     val offline: Boolean = true,
     val localUri: Uri? = null,
     val aliases: Set<String> = emptySet(),
+    val kind: MediaKind? = null,
+    val video: Boolean = false,
+    val showId: String = "",
+    val description: String = "",
+    val genre: String = "",
+    val composer: String = "",
+    val releaseDate: String = "",
+    val trackNumber: Int = 0,
+    val discNumber: Int = 0,
+    val episodeNumber: Int = 0,
+    val seasonNumber: Int = 0,
+    val explicit: Boolean = false,
 ) {
     val id: String get() = uri.toString()
+    val isPodcast: Boolean get() = kind == MediaKind.PODCAST
+    val podcastShowKey: String get() = showId.ifBlank {
+        "local:${artist.trim().lowercase()}:${album.takeUnless { it.isBlank() || it == "Unknown album" }?.trim()?.lowercase() ?: title.trim().lowercase()}"
+    }
     val identities: Set<String> get() = aliases + id
     fun mediaItem(): MediaItem = MediaItem.Builder().setMediaId(id).setUri(uri)
         .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist)
             .setAlbumTitle(album).setArtworkUri(artworkUrl?.let(Uri::parse))
-            .setExtras(android.os.Bundle().apply { putLong("durationMs", durationMs) }).build()).build()
+            .setMediaType(if (isPodcast) MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE else MediaMetadata.MEDIA_TYPE_MUSIC)
+            .setExtras(android.os.Bundle().apply { putLong("durationMs", durationMs); putBoolean("podcast", isPodcast); putBoolean("video", video) }).build()).build()
 }
 
 class MusicRepository(private val context: Context) {
@@ -55,25 +72,30 @@ class MusicRepository(private val context: Context) {
     suspend fun tracks(): List<Track> = withContext(Dispatchers.IO) {
         val projection = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE,
             MediaStore.Audio.Media.ARTIST, MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.DURATION,
-            MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.DATE_ADDED, MediaStore.Audio.Media.ALBUM_ARTIST)
+            MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.DATE_ADDED, MediaStore.Audio.Media.ALBUM_ARTIST, MediaStore.Audio.Media.IS_PODCAST)
         val result = mutableListOf<Track>()
         // Android also exposes app-owned MediaStore entries without broad library permission.
         resolver.query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, projection,
-            "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.IS_PENDING} = 0",
+            "(${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.IS_PODCAST} != 0) AND ${MediaStore.Audio.Media.IS_PENDING} = 0",
             null, "${MediaStore.Audio.Media.DATE_ADDED} DESC")?.use { cursor ->
             while (cursor.moveToNext()) {
                 val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cursor.getLong(0))
                 val filename = cursor.getString(5).orEmpty().substringBeforeLast('.')
                 result += Track(uri, usable(cursor.getString(1), filename),
                     usable(cursor.getString(2), "Unknown artist"), usable(cursor.getString(3), "Unknown album"),
-                    cursor.getLong(4), cursor.getLong(6), usable(cursor.getString(7), ""))
+                    cursor.getLong(4), cursor.getLong(6), usable(cursor.getString(7), ""),
+                    kind = if (cursor.getInt(8) != 0) MediaKind.PODCAST else null)
             }
         }
-        result
+        result + PodcastFiles(context).tracks()
     }
 
     /** App-owned files delete directly. Other owners require Android's per-file consent. */
     suspend fun deleteAudio(track: Track): android.app.PendingIntent? = withContext(Dispatchers.IO) {
+        if (track.uri.scheme == "file") {
+            PodcastFiles(context).delete(track)
+            return@withContext null
+        }
         require(track.uri.scheme == "content" && track.uri.authority == MediaStore.AUTHORITY) {
             "This audio file isn't in the device media library."
         }
@@ -150,14 +172,29 @@ class MusicRepository(private val context: Context) {
         )
     }
 
-    suspend fun importFiles(uris: List<Uri>): Int = withContext(Dispatchers.IO) {
+    suspend fun editable(track: Track): Track = withContext(Dispatchers.IO) {
+        val local = track.localUri ?: track.uri
+        if (local.scheme !in setOf("file", "content")) return@withContext track
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(context, local)
+            fun tag(key: Int) = retriever.extractMetadata(key).orEmpty()
+            track.copy(genre = tag(MediaMetadataRetriever.METADATA_KEY_GENRE), composer = tag(MediaMetadataRetriever.METADATA_KEY_COMPOSER),
+                releaseDate = tag(MediaMetadataRetriever.METADATA_KEY_DATE).ifBlank { tag(MediaMetadataRetriever.METADATA_KEY_YEAR) },
+                trackNumber = tag(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER).substringBefore('/').toIntOrNull() ?: track.trackNumber,
+                discNumber = tag(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER).substringBefore('/').toIntOrNull() ?: track.discNumber)
+        } catch (_: Exception) { track }
+        finally { retriever.release() }
+    }
+
+    suspend fun importFiles(uris: List<Uri>, podcasts: Boolean = false): Int = withContext(Dispatchers.IO) {
         var count = 0
         for (source in uris) {
             val name = resolver.query(source, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                 ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "Imported audio.mp3"
             val mime = resolver.getType(source).orEmpty()
-            require(mime.startsWith("audio/") || name.substringAfterLast('.').lowercase() in
-                listOf("mp3", "m4a", "aac", "flac", "ogg", "opus", "wav")) { "Please choose an audio file" }
+            require(mime.startsWith("audio/") || podcasts && mime.startsWith("video/") || name.substringAfterLast('.').lowercase() in
+                listOf("mp3", "m4a", "aac", "flac", "ogg", "opus", "wav") || podcasts && name.substringAfterLast('.').lowercase() in listOf("mp4", "mkv", "webm", "mov")) { "Please choose an audio or podcast video file" }
             val retriever = MediaMetadataRetriever()
             val track = try {
                 retriever.setDataSource(context, source)
@@ -167,6 +204,16 @@ class MusicRepository(private val context: Context) {
                     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0,
                     albumArtist = usable(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST), ""))
             } finally { retriever.release() }
+            val prefs = context.getSharedPreferences("klang", 0)
+            val kind = classifyMedia(track.durationMs, PodcastPreferences(autoClassify = prefs.getBoolean("podcastAutoClassify", true),
+                thresholdMinutes = prefs.getInt("podcastThreshold", 10)), if (podcasts) MediaKind.PODCAST else null)
+            if (kind == MediaKind.PODCAST) {
+                PodcastFiles(context).import(track.copy(kind = kind, video = mime.startsWith("video/")), name.substringAfterLast('.', "mp3")) { output ->
+                    requireNotNull(resolver.openInputStream(source)).use { it.copyTo(output) }
+                }
+                count++
+                continue
+            }
             writeMusic(name, track.title, track.artist, track.album, track.durationMs, mime.ifBlank { "audio/mpeg" }, track.albumArtist) { output ->
                 requireNotNull(resolver.openInputStream(source)) { "Could not open $name" }.use { it.copyTo(output) }
             }

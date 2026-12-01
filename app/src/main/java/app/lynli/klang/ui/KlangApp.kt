@@ -85,7 +85,7 @@ private val Effects = spring<Float>(dampingRatio = 1f, stiffness = 800f)
 
 @Composable
 fun KlangApp(state: MusicState, model: MusicViewModel, onPermission: () -> Unit, onImport: () -> Unit,
-    importRequest: Int = 0, incomingMusicLink: String? = null) {
+    importRequest: Int = 0, incomingMusicLink: String? = null, onPodcastImport: () -> Unit = {}) {
     ExtensionPanel(state)
     var destination by rememberSaveable { mutableIntStateOf(0) }
     var addingMusic by rememberSaveable { mutableStateOf(false) }
@@ -95,6 +95,7 @@ fun KlangApp(state: MusicState, model: MusicViewModel, onPermission: () -> Unit,
     var settings by rememberSaveable { mutableStateOf(false) }
     var plugins by rememberSaveable { mutableStateOf(false) }
     var recommendedPlugins by rememberSaveable { mutableStateOf(false) }
+    var downloadingPodcasts by rememberSaveable { mutableStateOf(false) }
     var downloadingMusic by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(importRequest) {
         if (importRequest > 0) {
@@ -104,6 +105,13 @@ fun KlangApp(state: MusicState, model: MusicViewModel, onPermission: () -> Unit,
     }
     var settingsEq by rememberSaveable { mutableStateOf(false) }
     var appIcon by rememberSaveable { mutableStateOf(false) }
+    var podcastSettings by rememberSaveable { mutableStateOf(false) }
+    var podcastShow by remember { mutableStateOf<PodcastShow?>(null) }
+    var podcastSearch by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(state.podcastPreferences.enabled) {
+        if (!state.podcastPreferences.enabled && destination == 3) destination = 0
+        if (!state.podcastPreferences.enabled) podcastShow = null
+    }
     var hiddenFiles by rememberSaveable { mutableStateOf(false) }
     var collectionId by rememberSaveable { mutableStateOf<String?>(null) }
     val collections = remember(state.tracks, state.favorites, state.playlists, state.sourceCollections) { musicCollections(state) }
@@ -113,7 +121,7 @@ fun KlangApp(state: MusicState, model: MusicViewModel, onPermission: () -> Unit,
     var expanded by rememberSaveable { mutableStateOf(false) }
     val sourcePage by model.musicSources.destination.collectAsStateWithLifecycle()
     val browseVisible = !expanded && !settings && !plugins && !settingsEq && !appIcon &&
-        !hiddenFiles && !addingMusic && !downloadingMusic && !creatingImportPlaylist
+        !hiddenFiles && !podcastSettings && podcastShow == null && !addingMusic && !downloadingMusic && !creatingImportPlaylist
     val mainPageVisible = browseVisible && sourcePage == null && collectionId == null
     if (destination == 0 && mainPageVisible) PrepareSpotifyRecommendations(state.sourceHome, model)
     PrepareTrackStreams(PreparationTarget.LIBRARY_COLLECTION,
@@ -153,8 +161,8 @@ fun KlangApp(state: MusicState, model: MusicViewModel, onPermission: () -> Unit,
         val target = if (artist) artistCollection(track.artist, state.tracks) else albumCollection(track, state.tracks)
         if (target != null) { expanded = false; settings = false; collectionId = target.id }
     }
-    BackHandler(expanded || settingsEq || plugins || settings || appIcon || hiddenFiles || collectionId != null || destination != 0) {
-        when { expanded -> expanded = false; settingsEq -> settingsEq = false; plugins -> plugins = false;
+    BackHandler(expanded || podcastSettings || podcastShow != null || settingsEq || plugins || settings || appIcon || hiddenFiles || collectionId != null || destination != 0) {
+        when { expanded -> expanded = false; podcastSettings -> podcastSettings = false; podcastShow != null -> podcastShow = null; settingsEq -> settingsEq = false; plugins -> plugins = false;
             appIcon -> appIcon = false; settings -> settings = false;
             hiddenFiles -> hiddenFiles = false; collectionId != null -> collectionId = null; else -> destination = 0 }
     }
@@ -174,8 +182,11 @@ fun KlangApp(state: MusicState, model: MusicViewModel, onPermission: () -> Unit,
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     if (wide) NavigationRail(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
                         Spacer(Modifier.height(24.dp))
-                        destinations.forEachIndexed { i, (label, icon) ->
-                            NavigationRailItem(destination == i, { destination = i }, icon = { Icon(icon, null) }, label = { Text(label) })
+                        val railItems = listOf(Triple(0, "Home", Icons.Rounded.Home), Triple(1, "Search", Icons.Rounded.Search)) +
+                            (if (state.podcastPreferences.enabled) listOf(Triple(3, "Podcasts", PodcastIcon)) else emptyList()) +
+                            Triple(2, "Library", Icons.Rounded.LibraryMusic)
+                        railItems.forEach { (id, label, icon) ->
+                            NavigationRailItem(destination == id, { destination = id }, icon = { Icon(icon, null) }, label = { Text(label) })
                         }
                     }
                     Box(Modifier.weight(1f).fillMaxHeight()) {
@@ -184,15 +195,21 @@ fun KlangApp(state: MusicState, model: MusicViewModel, onPermission: () -> Unit,
                                 when (page) {
                                     0 -> HomeScreen(state, model, collections, { settings = true }, onPermission, addMusic,
                                         { destination = 2 }, ::openCollection, bottomSpace, { downloadingMusic = true })
-                                    1 -> SearchScreen(state, model, addMusic, bottomSpace, mainPageVisible && destination == 1, ::openCollection)
+                                    1 -> SearchScreen(state, model, addMusic, bottomSpace, mainPageVisible && destination == 1,
+                                        ::openCollection, podcastSearch, { podcastShow = it }, { expanded = true })
+                                    3 -> PodcastsScreen(state, model, { podcastSettings = true }, onPodcastImport,
+                                        { podcastSearch = true; destination = 1 }, { podcastShow = it }, bottomSpace,
+                                        { downloadingPodcasts = true })
                                     else -> LibraryScreen(state, model, { settings = true }, onPermission, addMusic,
                                         ::openCollection, bottomSpace, { downloadingMusic = true })
                                 }
                             }
                         }
                     }
-                    if (wide && state.current != null) Surface(Modifier.width(360.dp).fillMaxHeight(), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                        PlayerContent(state, model, {}, compact = true,
+                    if (wide && state.current != null && !expanded) Surface(Modifier.width(360.dp).fillMaxHeight(), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                        if (state.current?.isPodcast == true) Column(Modifier.padding(16.dp)) {
+                            MiniPlayer(state, model) { expanded = true }
+                        } else PlayerContent(state, model, {}, compact = true,
                             onGoToArtist = { openTrackCollection(it, artist = true) },
                             onGoToAlbum = { openTrackCollection(it, artist = false) })
                     }
@@ -205,20 +222,20 @@ fun KlangApp(state: MusicState, model: MusicViewModel, onPermission: () -> Unit,
                     exit = shrinkVertically(spring(0.8f, 380f)) + fadeOut(Effects)) {
                     Column { MiniPlayer(state, model) { expanded = true }; Spacer(Modifier.height(8.dp)) }
                 }
-                Surface(shape = RoundedCornerShape(32.dp), color = MaterialTheme.colorScheme.surfaceContainer,
-                    shadowElevation = 6.dp) {
-                    ShortNavigationBar(containerColor = Color.Transparent, windowInsets = WindowInsets(0, 0, 0, 0)) {
-                        destinations.forEachIndexed { index, (label, icon) ->
-                            ShortNavigationBarItem(destination == index, { destination = index },
-                                icon = { Icon(icon, null) }, label = { Text(label) })
-                        }
-                    }
-                }
+                ExperienceNavigation(state.podcastPreferences.enabled, destination, {
+                    destination = it
+                    if (it == 1) podcastSearch = false
+                })
             }
             AnimatedVisibility(settings, enter = slideInHorizontally(spring(0.8f, 200f)) { it } + fadeIn(Effects),
                 exit = slideOutHorizontally(spring(0.8f, 200f)) { it } + fadeOut(Effects)) {
-                SettingsScreen(state, model, onPermission, onImport, { plugins = true }, { settingsEq = true }, { hiddenFiles = true }, { appIcon = true }) { settings = false }
+                SettingsScreen(state, model, onPermission, onImport, { plugins = true }, { settingsEq = true }, { hiddenFiles = true }, { appIcon = true }, { podcastSettings = true }) { settings = false }
             }
+            AnimatedVisibility(podcastSettings, enter = slideInHorizontally(spring(0.8f, 200f)) { it } + fadeIn(Effects),
+                exit = slideOutHorizontally(spring(0.8f, 200f)) { it } + fadeOut(Effects)) {
+                PodcastSettingsScreen(state, model, onPodcastImport) { podcastSettings = false }
+            }
+            podcastShow?.let { PodcastShowScreen(it, state, model, { expanded = true }) { podcastShow = null } }
             AnimatedVisibility(appIcon, enter = slideInHorizontally(spring(0.8f, 200f)) { it } + fadeIn(Effects),
                 exit = slideOutHorizontally(spring(0.8f, 200f)) { it } + fadeOut(Effects)) {
                 AppIconScreen(state, model) { appIcon = false }
@@ -253,6 +270,7 @@ fun KlangApp(state: MusicState, model: MusicViewModel, onPermission: () -> Unit,
                 }
             }
             AudioDeletionDialog(state, model)
+            if (downloadingPodcasts) DownloadProgressSheet(model.musicImports, podcasts = true) { downloadingPodcasts = false }
             if (downloadingMusic) DownloadProgressSheet(model.musicImports) { downloadingMusic = false }
             if (addingMusic) MusicImportSheet(model.musicImports, onImport,
                 dismiss = { addingMusic = false }, createPlaylist = { creatingImportPlaylist = true },
@@ -346,14 +364,18 @@ internal fun AccessCard(permission: () -> Unit, import: () -> Unit) {
 
 @Composable
 private fun SearchScreen(state: MusicState, model: MusicViewModel, import: () -> Unit, bottom: Dp,
-    canPrepare: Boolean, openCollection: (MusicCollection) -> Unit) {
+    canPrepare: Boolean, openCollection: (MusicCollection) -> Unit, startPodcasts: Boolean = false, openPodcast: (PodcastShow) -> Unit, openPlayer: () -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
-    var filter by rememberSaveable { mutableIntStateOf(0) }
+    var filter by rememberSaveable { mutableIntStateOf(if (startPodcasts) 6 else 0) }
+    LaunchedEffect(startPodcasts, state.podcastPreferences.enabled) {
+        if (startPodcasts && state.podcastPreferences.enabled) filter = 6
+        if (!state.podcastPreferences.enabled && filter == 6) filter = 0
+    }
     val config by model.plugins.collectAsStateWithLifecycle()
     var remote by remember(query, filter, config.enabled) { mutableStateOf<app.lynli.klang.plugins.SourceSearchPage?>(null) }
     var searching by remember(query, filter, config.enabled) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val kinds = listOf("all", "track", "album", "artist", "playlist", "favorites")
+    val kinds = listOf("all", "track", "album", "artist", "playlist", "favorites", "podcast")
     LaunchedEffect(query, filter, config.enabled) {
         remote = null; searching = false
         if (query.isBlank() || filter == 5 || model.musicSources.entries().isEmpty()) return@LaunchedEffect
@@ -370,40 +392,57 @@ private fun SearchScreen(state: MusicState, model: MusicViewModel, import: () ->
             (query.isBlank() || "${it.title} ${it.artist} ${it.album}".contains(query.trim(), ignoreCase = true)) }
     }
     val found = remember(local, remote, filter) {
-        if (filter !in listOf(0, 1, 5)) emptyList() else model.musicSources.unify(local + remote?.tracks.orEmpty())
+        if (filter !in listOf(0, 1, 5)) emptyList() else model.musicSources.unify(local + remote?.tracks.orEmpty()).filterNot { it.isPodcast }
     }
     PrepareTrackStreams(PreparationTarget.SEARCH, found,
         canPrepare && query.isNotBlank() && filter in 0..1 && !playedSelection)
     val collections = remember(state.tracks, state.sourceCollections, state.playlists, remote, query, filter) {
-        if (query.isBlank() || filter in listOf(1, 5)) emptyList() else {
+        if (query.isBlank() || filter in listOf(1, 5, 6)) emptyList() else {
             val native = (albumCollections(state.tracks) + artistCollections(state.tracks) +
-                musicCollections(state).filter { it.editableId != null } + state.sourceCollections.map { it.collection() })
+                musicCollections(state).filter { it.editableId != null } + state.sourceCollections.filter { it.kind != "show" }.map { it.collection() })
                 .filter { "${it.title} ${it.subtitle}".contains(query.trim(), true) }
-            (native + remote?.collections.orEmpty().map { it.collection() }).distinctBy { it.id }
+            (native + remote?.collections.orEmpty().filter { it.kind != "show" }.map { it.collection() }).distinctBy { it.id }
                 .filter { filter == 0 || filter == 2 && it.album || filter == 3 && it.artist ||
                     filter == 4 && (it.editableId != null || it.source?.kind == "playlist") }
         }
     }
+    val podcastResults = remember(state.podcasts, state.podcastShows, remote, query, filter) {
+        if (filter != 6) emptyList() else podcastShows(state.podcasts,
+            (state.podcastShows + remote?.collections.orEmpty().filter { it.kind == "show" }).distinctBy { it.identity })
+            .filter { query.isBlank() || "${it.title} ${it.publisher}".contains(query.trim(), true) ||
+                it.episodes.any { episode -> episode.title.contains(query.trim(), true) } }
+    }
     Column(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
         PageTitle("Search")
         TextField(query, { query = it }, Modifier.fillMaxWidth(), shape = CircleShape, singleLine = true,
-            placeholder = { Text("Songs, artists, albums") }, leadingIcon = { Icon(Icons.Rounded.Search, null) },
+            placeholder = { Text(if (filter == 6) "Shows and episodes" else "Songs, artists, albums") }, leadingIcon = { Icon(Icons.Rounded.Search, null) },
             trailingIcon = { if (query.isNotEmpty()) IconButton({ query = "" }) { Icon(Icons.Rounded.Close, "Clear search") } },
             colors = TextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
         LazyRow(Modifier.padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(6) { index ->
-                FilterChip(filter == index, { filter = index }, label = { Text(listOf("All", "Songs", "Albums", "Artists", "Playlists", "Favorites")[index]) },
+            items(if (state.podcastPreferences.enabled) 7 else 6) { index ->
+                FilterChip(filter == index, { filter = index }, label = { Text(listOf("All", "Songs", "Albums", "Artists", "Playlists", "Favorites", "Podcasts")[index]) },
                     shapes = klangFilterChipShapes())
             }
         }
         Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (query.isBlank()) "Songs" else "Results", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             if (searching) PlaybackLoadingIndicator()
-            else Text("${found.size + collections.size}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else Text("${found.size + collections.size + podcastResults.size + (if (filter == 6) remote?.tracks?.size ?: 0 else 0)}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = bottom)) {
+            items(podcastResults, key = { "podcast:${it.id}" }) { show ->
+                ListItem(headlineContent = { Text(show.title) }, supportingContent = { Text(show.publisher) },
+                    leadingContent = { Artwork(show.artwork, Modifier.size(64.dp).clip(MaterialTheme.shapes.medium)) },
+                    modifier = Modifier.clickable { openPodcast(show) })
+            }
+            if (filter == 6) items(remote?.tracks.orEmpty().filter { it.isPodcast }, key = { "episode:${it.id}" }) { episode ->
+                PodcastEpisodeCard(episode, state, {
+                    model.rememberPodcastEpisodes(listOf(episode)); model.playPodcast(episode); openPlayer()
+                }, { openPodcast(podcastShows(listOf(episode)).first()) }, { model.musicSources.download(listOf(episode)) },
+                    Modifier.padding(vertical = 8.dp))
+            }
             items(found, key = { it.id }) { track -> TrackRow(track, state, model,
                 {
                     model.play(found, found.indexOf(track))
@@ -427,10 +466,10 @@ private fun SearchScreen(state: MusicState, model: MusicViewModel, import: () ->
                     }
                 }, enabled = !searching) { Text("Show more") }
             }
-            if (found.isEmpty() && collections.isEmpty() && !searching) item {
-                EmptyState(if (query.isBlank()) "No songs" else "No results",
-                    if (query.isBlank()) "Your saved songs appear here. Search to find more music." else "Try a different title, artist or album.")
-                if (query.isBlank()) FilledTonalButton(import) { Text("Add music") }
+            if (found.isEmpty() && collections.isEmpty() && podcastResults.isEmpty() && (filter != 6 || remote?.tracks.isNullOrEmpty()) && !searching) item {
+                EmptyState(if (query.isBlank()) { if (filter == 6) "No podcasts yet" else "No songs" } else "No results",
+                    if (filter == 6) "Search for a show or episode." else if (query.isBlank()) "Your saved songs appear here. Search to find more music." else "Try a different title, artist or album.")
+                if (query.isBlank() && filter != 6) FilledTonalButton(import) { Text("Add music") }
             }
         }
     }
@@ -643,6 +682,7 @@ internal fun ExpressivePlay(playing: Boolean, click: () -> Unit, size: Dp = 88.d
 @Composable
 private fun PlayerContent(state: MusicState, model: MusicViewModel, close: () -> Unit, compact: Boolean = false,
     onGoToArtist: (Track) -> Unit = {}, onGoToAlbum: (Track) -> Unit = {}) {
+    if (state.current?.isPodcast == true) { PodcastPlayer(state, model, close); return }
     val appScheme = MaterialTheme.colorScheme
     val base = appScheme.surface
     ContentTheme(state.coverColor, state.current) {
@@ -1007,7 +1047,7 @@ private fun QueuePage(state: MusicState, model: MusicViewModel, back: () -> Unit
 }
 
 @Composable
-private fun SettingsScreen(state: MusicState, model: MusicViewModel, permission: () -> Unit, import: () -> Unit, plugins: () -> Unit, equalizer: () -> Unit, hidden: () -> Unit, appIcon: () -> Unit, back: () -> Unit) {
+private fun SettingsScreen(state: MusicState, model: MusicViewModel, permission: () -> Unit, import: () -> Unit, plugins: () -> Unit, equalizer: () -> Unit, hidden: () -> Unit, appIcon: () -> Unit, podcasts: () -> Unit, back: () -> Unit) {
     val uriHandler = LocalUriHandler.current
     var githubLinkError by remember { mutableStateOf(false) }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
@@ -1032,6 +1072,7 @@ private fun SettingsScreen(state: MusicState, model: MusicViewModel, permission:
                 SettingsAction(Icons.Rounded.Refresh, "Refresh library", "Scan for added or removed files", model::refresh)
                 SettingsAction(ImageVector.vectorResource(R.drawable.visibility_off), "Hidden audio files",
                     if (state.hiddenTracks.isEmpty()) "No hidden files" else "${state.hiddenTracks.size} hidden · review or restore", hidden)
+                SettingsAction(PodcastIcon, "Podcasts", if (state.podcastPreferences.enabled) "Enabled" else "Disabled", podcasts)
                 SectionHeading("Extensions")
                 SettingsAction(ImageVector.vectorResource(R.drawable.extension), "Plugins", "Lyrics providers and music integrations", plugins)
                 SectionHeading("Playback")
@@ -1108,4 +1149,8 @@ private fun SettingsAction(icon: ImageVector, title: String, subtitle: String, c
         }
     }
 }
-internal fun time(milliseconds: Long): String = "${milliseconds.coerceAtLeast(0) / 60000}:${((milliseconds.coerceAtLeast(0) / 1000) % 60).toString().padStart(2, '0')}"
+internal fun time(milliseconds: Long): String {
+    val seconds = milliseconds.coerceAtLeast(0) / 1000
+    return if (seconds >= 3600) "${seconds / 3600}:${(seconds / 60 % 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')}"
+    else "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
+}

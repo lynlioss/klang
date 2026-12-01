@@ -19,7 +19,8 @@
     <application android:name=".KlangApplication" android:label="Klang" android:icon="@mipmap/ic_launcher_light" android:roundIcon="@mipmap/ic_launcher_light" android:theme="@style/Theme.Klang" android:allowBackup="false" android:supportsRtl="true">
         <service android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync" android:exported="false" />
-        <activity android:name=".MainActivity" android:label="Klang" android:exported="true" android:launchMode="singleTop">
+        <activity android:name=".MainActivity" android:label="Klang" android:exported="true" android:launchMode="singleTop" android:supportsPictureInPicture="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />

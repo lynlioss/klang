@@ -202,3 +202,10 @@ Verified HTTPS domains must appear in the Android manifest and serve matching
 `assetlinks.json`; Android cannot add verified app domains dynamically. A web
 fallback can open a generic custom-scheme plugin link for new domains. A Jam
 invite opens a review panel; joining still requires a user action.
+
+
+### Podcasts
+
+Sources can declare `catalog.podcasts` to support a dedicated podcast catalog. The host requests `library` with `kind: show` and `kind: episode`, and `search` with `kind: podcast`. `lookup` uses the show or episode entity ID and the existing pagination contract.
+
+A `show` is a collection with `title`, `subtitle` (publisher), `description`, `artwork`, `total` and `url`. An `episode` is playable media with the existing track fields plus `showId`, `description`, `releaseDate`, `episodeNumber`, `seasonNumber` and `video`. Use the same stable `showId` on every episode in a show. `video: true` advertises a progressive container containing both audio and video. Stream resolution and downloads use the existing API 1 calls; podcast downloads may return `mp4` or `webm` and retain the episode metadata in `song.payload`. Klang stores episode downloads separately from music and persists a bookmark per episode.

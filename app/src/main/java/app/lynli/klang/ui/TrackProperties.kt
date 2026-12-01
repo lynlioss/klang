@@ -46,6 +46,11 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun TrackPropertiesSheet(track: Track, state: MusicState, model: MusicViewModel,
     hide: (() -> Unit)? = null, dismiss: () -> Unit) {
+    var editing by remember(track.id) { mutableStateOf(false) }
+    if (editing) {
+        MetadataEditor(track, model) { editing = false; dismiss() }
+        return
+    }
     var details by remember(track.id) { mutableStateOf<TrackDetails?>(null) }
     var readingDetails by remember(track.id) { mutableStateOf(true) }
     LaunchedEffect(track.id) {
@@ -108,7 +113,7 @@ internal fun TrackPropertiesSheet(track: Track, state: MusicState, model: MusicV
         ModalBottomSheet(onDismissRequest = dismiss, sheetState = sheet,
             // Let Material measure against the full window to keep its bottom and swipe
             // anchors correct. Default insets protect the handle and navigation area.
-            modifier = Modifier.semantics { paneTitle = "Song details" },
+            modifier = Modifier.semantics { paneTitle = if (track.isPodcast) "Episode details" else "Song details" },
             sheetGesturesEnabled = !closing,
             containerColor = colors.surfaceContainerLow,
             contentColor = colors.onSurface,
@@ -131,7 +136,7 @@ internal fun TrackPropertiesSheet(track: Track, state: MusicState, model: MusicV
                                 color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         IconButton({ close() }, Modifier.align(Alignment.Top), enabled = !closing) {
-                            Icon(Icons.Rounded.Close, "Close song details")
+                            Icon(Icons.Rounded.Close, "Close details")
                         }
                     }
                     Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
@@ -157,33 +162,32 @@ internal fun TrackPropertiesSheet(track: Track, state: MusicState, model: MusicV
                             }
                         }
                     }
-                    FlowRow(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 24.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val buttonHeight = ButtonDefaults.MediumContainerHeight
-                        TextButton(onClick = { close(deleteSong = true) }, enabled = !closing && (track.providerId == null || track.localUri != null),
-                            modifier = Modifier.heightIn(min = buttonHeight),
-                            shapes = ButtonDefaults.shapesFor(buttonHeight),
-                            colors = ButtonDefaults.textButtonColors(contentColor = colors.error)) {
-                            Icon(Icons.Rounded.Delete, null, Modifier.size(ButtonDefaults.SmallIconSize))
-                            Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-                            Text("Delete audio file")
-                        }
-                        TextButton(onClick = { close(hideSong = true) }, enabled = !closing,
-                            modifier = Modifier.heightIn(min = buttonHeight),
-                            shapes = ButtonDefaults.shapesFor(buttonHeight)) {
-                            Icon(ImageVector.vectorResource(R.drawable.visibility_off), null, Modifier.size(ButtonDefaults.SmallIconSize))
-                            Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-                            Text("Hide from app")
-                        }
-                        Button(onClick = { close() }, enabled = !closing, modifier = Modifier.heightIn(min = buttonHeight),
-                            shapes = ButtonDefaults.shapesFor(buttonHeight),
-                            contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight)) {
-                            Text("Done", style = ButtonDefaults.textStyleFor(buttonHeight))
-                        }
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PropertyAction("Hide", ImageVector.vectorResource(R.drawable.visibility_off),
+                            { close(hideSong = true) }, Modifier.weight(1f), enabled = !closing)
+                        PropertyAction("Delete", Icons.Rounded.Delete,
+                            { close(deleteSong = true) }, Modifier.weight(1f),
+                            enabled = !closing && (track.providerId == null || track.localUri != null), destructive = true)
+                        PropertyAction("Edit", Icons.Rounded.Edit, { editing = true }, Modifier.weight(1f), enabled = !closing)
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun PropertyAction(label: String, icon: ImageVector, click: () -> Unit, modifier: Modifier,
+    enabled: Boolean = true, destructive: Boolean = false) {
+    FilledTonalButton(click, modifier = modifier.heightIn(min = 72.dp), enabled = enabled, shapes = ButtonDefaults.shapes(),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 12.dp),
+        colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = if (destructive) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = if (destructive) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer)) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(icon, null, Modifier.size(22.dp))
+            Text(label, style = MaterialTheme.typography.labelLarge)
         }
     }
 }
@@ -244,7 +248,7 @@ private fun SourceProperties(track: Track, status: SourceTrackStatus?, coverage:
         SourcePropertyRow(Icons.Rounded.OfflineBolt, "Playback cache", if (reading) "Checking…" else cacheValue(coverage)),
         SourcePropertyRow(Icons.Rounded.OpenInNew, "${track.sourceLabel} link",
             if (sourceUrl != null) "Open" else "Unavailable"),
-        SourcePropertyRow(Icons.Rounded.Headphones, "YouTube Music link",
+        SourcePropertyRow(Icons.Rounded.Headphones, if (track.isPodcast) "YouTube link" else "YouTube Music link",
             if (recordingUrl != null) "Open" else linkValue(status, reading),
             if (recordingUrl != null) recordingLabel else statusText(status)),
     )

@@ -24,6 +24,12 @@ import app.lynli.klang.ui.OnboardingScreen
 import app.lynli.klang.ui.AnalyticsConsentScreen
 
 class MainActivity : ComponentActivity() {
+    var inPictureInPicture by mutableStateOf(false)
+        private set
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPictureInPicture = isInPictureInPictureMode
+    }
     override fun onStart() {
         super.onStart()
         app.lynli.klang.importing.DownloadNotifications.appVisible = true
@@ -72,6 +78,7 @@ class MainActivity : ComponentActivity() {
             val permissionPrefs = remember { getSharedPreferences("klang_permissions", MODE_PRIVATE) }
             val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { model.refresh() }
             val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { model.refresh() }
+            val podcastImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { model.importFiles(it, podcasts = true) }
             val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { model.importFiles(it) }
             KlangTheme(state.theme, state.dynamicColor) {
                 val lightBars = MaterialTheme.colorScheme.surface.luminance() > 0.5f
@@ -94,11 +101,12 @@ class MainActivity : ComponentActivity() {
                     notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                 } }
                 val importFiles = { importer.launch(arrayOf("audio/*")) }
-                if (!state.onboardingComplete) OnboardingScreen(state, musicAccess, notificationAccess, importFiles, model::completeOnboarding)
+                if (!state.onboardingComplete) OnboardingScreen(state, musicAccess, notificationAccess, importFiles, { model.podcastSettings(enabled = it) }, model::completeOnboarding)
                 else if (state.analyticsPromptPending) AnalyticsConsentScreen(model::setAnalyticsConsent)
                 else if (!state.recommendedPluginsSeen) app.lynli.klang.ui.RecommendedPluginsScreen(model, complete = model::completePluginRecommendations)
                 else KlangApp(state, model, onPermission = musicAccess, onImport = importFiles,
-                    importRequest = importRequest, incomingMusicLink = incomingMusicLink)
+                    importRequest = importRequest, incomingMusicLink = incomingMusicLink,
+                    onPodcastImport = { podcastImporter.launch(arrayOf("audio/*", "video/*")) })
             }
         }
     }
