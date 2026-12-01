@@ -72,10 +72,12 @@ Klang checks stable releases at startup. An available update shows a snackbar li
 
 API 1 is still being developed. Lyrics providers use declarative requests and do not execute downloaded code. Music providers run in a separately installed Android service under their own UID. Both provider types use `apiVersion: 1`; unknown API versions are rejected.
 
-Spotify Sync, Jam and Music Import are optional recommendations. A fresh Klang install does not
+Sync, Jam and Music Import are optional recommendations. A fresh Klang install does not
 bundle or download them automatically. If their APKs are already on the device,
-Klang discovers them directly. Otherwise, add them using Install in Recommended
-plugins or the plugin picker.
+Klang discovers them directly. Otherwise, choose Open GitHub in Recommended
+plugins or the plugin picker. Klang opens the release page in your browser;
+download and install the APK yourself, then return to Klang and enable the plugin.
+Plugin update buttons also open GitHub. Klang never downloads or installs plugin APKs.
 
 ## Music sources (Plugin API 1)
 
@@ -116,10 +118,10 @@ The optional `stream.prepare` capability accepts up to 100 retained `items` and 
 revisions invalidate cached library pages after switching accounts. Messages are
 checked against the installed service UID and a fresh token; invalid pagination,
 unknown capabilities and unsafe playback headers are rejected. Future community
-plugins can implement the same contract. See [Spotify Sync's API.md](https://github.com/lynlioss/klang-spotify/blob/main/API.md)
+plugins can implement the same contract. See [Sync's API.md](https://github.com/lynlioss/klang-sync/blob/main/API.md)
 for the manifest, Messenger envelope and operations.
 
-**Spotify Sync** appears in Recommended plugins with its Spotify icon.
+**Sync** appears in Recommended plugins with its sync icon.
 Spotify supplies account/catalog/playlist features; YouTube Music or the connected
 user's Qobuz account supplies matching recordings. YouTube Music is the default.
 The plugin APK uses Android's default application icon. Open its detail page's Accounts
@@ -148,10 +150,12 @@ through PackageManager, validates the package/service match and provides enable,
 settings and update controls. An uninstall in Klang removes the integration;
 remove the separate APK in Android settings to reclaim its runtime storage.
 
-Music provider releases attach `plugin.apk` and `plugin.apk.sha256` as well as
-the manifest/checksum assets. Klang verifies both checksums and APK package/version
-before handing installation to Android. Android enforces signing continuity for
-updates. No native downloader binaries are in the host APK.
+Music provider releases attach an APK and its SHA-256 file (for example,
+Sync uses `sync.apk` and `sync.apk.sha256`) as well as
+the manifest/checksum assets. Users download and install these APKs from GitHub
+using their browser. Android verifies the APK signature and enforces signing
+continuity for updates. Klang downloads only the manifest/checksum for discovery
+and update notifications. No native downloader binaries are in the host APK.
 
 The protocol is documented in the reference plugin's
 [API.md](https://github.com/lynlioss/music-import-klang/blob/main/API.md).

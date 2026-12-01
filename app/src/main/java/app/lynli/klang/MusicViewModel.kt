@@ -638,12 +638,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 val existing = pluginRegistry.entries.find { it.manifest.id == candidate.manifest.id }
                 // Preserve the previous enabled state when updating. New plugins need a user toggle.
                 val enabled = enable || existing != null && existing.manifest.id in mutablePlugins.value.enabled
-                if (candidate.manifest.musicImport != null || candidate.manifest.extension != null || candidate.manifest.musicSource != null) {
+                if (candidate.requiresApp) {
                     val existingRepository = pluginRegistry.entries.find { it.manifest.id == candidate.manifest.id }?.repository
                     require(existingRepository == null || existingRepository == candidate.repository) { "This plugin ID belongs to another repository." }
-                    val apk = pluginDownload.downloadApk(getApplication(), candidate)
+                    // Resolve through the browser category so GitHub's Android app cannot handle this link.
+                    getApplication<Application>().startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(candidate.releaseUrl)).apply {
+                        addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+                        selector = android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_APP_BROWSER)
+                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    })
                     pluginRegistry.allowReinstall(candidate.manifest.id)
-                    app.lynli.klang.update.Updater.install(getApplication(), apk)
                     return@launch
                 }
                 withContext(Dispatchers.IO) { pluginRegistry.install(candidate) }
@@ -656,7 +660,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 ))
                 message(if (existing == null) "${candidate.manifest.name} installed" else "${candidate.manifest.name} updated")
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) { mutablePluginCatalog.update { it.copy(error = error.message ?: "Couldn't install this plugin.") } }
+            catch (_: android.content.ActivityNotFoundException) { mutablePluginCatalog.update { it.copy(error = "Couldn't open GitHub. Install a web browser and try again.") } }
+            catch (error: Exception) { mutablePluginCatalog.update { it.copy(error = error.message ?: "Couldn't add this plugin.") } }
             finally { mutablePluginCatalog.update { it.copy(busyId = null) } }
         }
     }
@@ -917,15 +922,19 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             mutableState.update { it.copy(updating = true, downloadProgress = 0f) }
             try {
+                if (!Updater.requestInstallPermission(getApplication())) {
+                    message("Allow Klang to install app updates, then tap Update again.")
+                    return@launch
+                }
                 val apk = Updater.download(getApplication(), info) { fraction ->
                     mutableState.update { it.copy(downloadProgress = fraction) }
                 }
-                Updater.install(getApplication(), apk)
+                Updater.installUpdate(getApplication(), apk, info)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 android.util.Log.e("KlangUpdate", "Update failed", error)
-                message("Update failed. Check your connection and try again.")
+                message(error.message ?: "Update failed. Check your connection and try again.")
             } finally {
                 mutableState.update { it.copy(updating = false, downloadProgress = 0f) }
             }

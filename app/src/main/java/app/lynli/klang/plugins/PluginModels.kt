@@ -243,7 +243,10 @@ data class GitHubPluginRepo(val owner: String, val name: String) {
             }
             val parts = uri.path.trim('/').split('/')
             require(parts.size == 2 && parts.all { it.matches(Regex("[A-Za-z0-9_.-]+")) && it != "." && it != ".." }) { "Use the repository link, without a file or branch path" }
-            return GitHubPluginRepo(parts[0].lowercase(Locale.ROOT), parts[1].removeSuffix(".git").lowercase(Locale.ROOT).also { require(it.isNotEmpty()) })
+            val owner = parts[0].lowercase(Locale.ROOT)
+            val name = parts[1].lowercase(Locale.ROOT).removeSuffix(".git").also { require(it.isNotEmpty()) }
+            // Preserve saved subscriptions and embedded manifests after the Sync repository rename.
+            return GitHubPluginRepo(owner, if (owner == "lynlioss" && name == "klang-spotify") "klang-sync" else name)
         }
     }
 }

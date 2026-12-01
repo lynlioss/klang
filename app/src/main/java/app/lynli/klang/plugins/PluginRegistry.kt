@@ -88,6 +88,7 @@ class PluginRegistry(private val context: Context) {
         }).distinctBy { it.manifest.id }
     }
     fun install(candidate: PluginCandidate) {
+        require(!candidate.requiresApp) { "Install this plugin from GitHub using your browser." }
         val existing = entries.find { it.manifest.id == candidate.manifest.id }
         require(existing == null || existing.repository == candidate.repository) { "This plugin ID belongs to a different repository" }
         require(existing == null || PluginVersion.parse(candidate.manifest.version) > PluginVersion.parse(existing.manifest.version)) {
@@ -131,8 +132,9 @@ const val MUSIC_SOURCE_ACTION = "io.github.lynlioss.klang.MUSIC_SOURCE_V1"
 const val MUSIC_IMPORT_ACTION = "io.github.lynlioss.klang.MUSIC_IMPORT_V1"
 
 data class InstalledPlugin(val manifest: PluginManifest, val repository: GitHubPluginRepo?, val source: String, val bundled: Boolean)
-data class PluginCandidate(val manifest: PluginManifest, val repository: GitHubPluginRepo, val source: String, val releaseUrl: String,
-    val apkUrl: String? = null, val apkChecksum: String? = null)
+data class PluginCandidate(val manifest: PluginManifest, val repository: GitHubPluginRepo, val source: String, val releaseUrl: String) {
+    val requiresApp: Boolean get() = manifest.musicImport != null || manifest.extension != null || manifest.musicSource != null
+}
 data class PluginCatalog(val installed: List<InstalledPlugin> = emptyList(), val updates: Map<String, PluginCandidate> = emptyMap(),
     val checking: Boolean = false, val busyId: String? = null, val error: String? = null, val checked: Boolean = false,
     val updateNoticeDismissed: Boolean = false)

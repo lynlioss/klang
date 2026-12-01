@@ -2,117 +2,138 @@ package app.lynli.klang.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import androidx.core.content.FileProvider
 import app.lynli.klang.BuildConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
+import java.security.MessageDigest
 
-/** A newer release published on GitHub. */
-data class UpdateInfo(val version: String, val url: String)
-
-/**
- * Reads the latest GitHub release and installs its APK. The check is silent on
- * failure: a missing release, a private repository or no network all mean "no
- * update", never an error dialog.
- */
+/** Only downloads Klang itself. Installation always goes through Android's confirmation screen. */
 object Updater {
     private const val RELEASES = "https://api.github.com/repos/lynlioss/klang/releases/latest"
 
-    suspend fun latest(): UpdateInfo? = withContext(Dispatchers.IO) {
-        val connection = URI(RELEASES).toURL().openConnection() as HttpURLConnection
-        try {
-            connection.connectTimeout = 10_000
-            connection.readTimeout = 15_000
-            connection.setRequestProperty("Accept", "application/vnd.github+json")
-            connection.setRequestProperty("User-Agent",
-                "Klang v${BuildConfig.VERSION_NAME} (https://github.com/lynlioss/klang)")
-            if (connection.responseCode !in 200..299) return@withContext null
-            val release = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-            val version = release.optString("tag_name").removePrefix("v")
-            if (version.isBlank()) return@withContext null
-            val url = apkUrl(release) ?: return@withContext null
-            if (isNewerVersion(version, BuildConfig.VERSION_NAME)) UpdateInfo(version, url) else null
-        } finally {
-            connection.disconnect()
+    suspend fun latest(): UpdateInfo? = runInterruptible(Dispatchers.IO) {
+        connection(RELEASES) { response ->
+            val source = response.inputStream.use { it.readNBytes(1_000_001) }
+            require(source.size <= 1_000_000) { "Update metadata is too large." }
+            parseUpdateRelease(JSONObject(source.toString(Charsets.UTF_8)), BuildConfig.VERSION_NAME)
         }
     }
 
-    private fun apkUrl(release: JSONObject): String? {
-        val assets = release.optJSONArray("assets") ?: return null
-        val files = (0 until assets.length()).map { assets.getJSONObject(it) }
-        val asset = files.firstOrNull { it.optString("name") == "klang.apk" }
-            ?: files.firstOrNull { it.optString("name").endsWith(".apk") }
-            ?: return null
-        return asset.optString("browser_download_url").takeIf(String::isNotEmpty)
+    /** Called only after the user taps Update; no APK is downloaded before permission is granted. */
+    fun requestInstallPermission(context: Context): Boolean {
+        if (context.packageManager.canRequestPackageInstalls()) return true
+        context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        })
+        return false
     }
 
-    /**
-     * Downloads the release APK into the cache directory that FileProvider shares.
-     * [onProgress] receives 0f..1f as bytes arrive, so the button can fill up.
-     */
     suspend fun download(context: Context, info: UpdateInfo, onProgress: (Float) -> Unit = {}): File =
-        withContext(Dispatchers.IO) {
+        runInterruptible(Dispatchers.IO) {
             val directory = File(context.cacheDir, "updates").apply { mkdirs() }
-            directory.listFiles()?.forEach { it.delete() }
-            val target = File(directory, "klang-${info.version}.apk")
-            val connection = URI(info.url).toURL().openConnection() as HttpURLConnection
+            directory.listFiles()?.filter { it.isFile && it.extension == "apk" }?.forEach { it.delete() }
+            val target = File.createTempFile("klang-${info.version}-", ".apk", directory)
             try {
-                connection.connectTimeout = 15_000
-                connection.readTimeout = 30_000
-                connection.setRequestProperty("User-Agent", "Klang v${BuildConfig.VERSION_NAME}")
-                if (connection.responseCode !in 200..299) throw IOException("Download failed (${connection.responseCode})")
-                val total = connection.contentLengthLong
-                val buffer = ByteArray(64 * 1024)
+                val digest = MessageDigest.getInstance("SHA-256")
                 var copied = 0L
                 var lastPercent = -1
-                connection.inputStream.use { input ->
-                    target.outputStream().use { output ->
+                connection(info.url) { response ->
+                    response.inputStream.use { input -> target.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
                         while (true) {
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            output.write(buffer, 0, read)
-                            copied += read
-                            if (total > 0) {
-                                val percent = (copied * 100 / total).toInt()
-                                if (percent != lastPercent) {
-                                    lastPercent = percent
-                                    onProgress((copied.toFloat() / total).coerceIn(0f, 1f))
-                                }
+                            if (Thread.interrupted()) throw InterruptedException()
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            copied += count
+                            require(copied <= info.size) { "The update exceeds its published size." }
+                            digest.update(buffer, 0, count)
+                            output.write(buffer, 0, count)
+                            val percent = (copied * 100 / info.size).toInt()
+                            if (percent != lastPercent) {
+                                lastPercent = percent
+                                onProgress((copied.toFloat() / info.size).coerceIn(0f, 1f))
                             }
                         }
-                    }
+                    } }
                 }
-                onProgress(1f)
-            } catch (error: IOException) {
+                verifyUpdateDownload(info, copied, digest.digest().hex())
+                target
+            } catch (error: Exception) {
                 target.delete()
                 throw error
-            } finally {
-                connection.disconnect()
             }
-            if (target.length() == 0L) throw IOException("Downloaded file is empty")
-            target
         }
 
-    /**
-     * Removes APKs left by a previous update. The updated app calls this on
-     * launch, after the installer has consumed the file, so only the newest
-     * download ever occupies storage.
-     */
-    suspend fun clearDownloads(context: Context) = withContext(Dispatchers.IO) {
-        File(context.cacheDir, "updates").listFiles()?.forEach { it.delete() }
+    /** Check package, release version and signing identity before offering this APK to Android. */
+    suspend fun installUpdate(context: Context, apk: File, info: UpdateInfo) {
+        withContext(Dispatchers.IO) {
+            try {
+                val manager = context.packageManager
+                val flags = PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+                val installed = manager.getPackageInfo(context.packageName, flags)
+                val downloaded = manager.getPackageArchiveInfo(apk.absolutePath, flags)
+                    ?: throw IOException("The downloaded APK could not be verified.")
+                validateUpdateIdentity(installed.identity(), downloaded.identity(), info.version)
+            } catch (error: Exception) {
+                apk.delete()
+                throw error
+            }
+        }
+        withContext(Dispatchers.Main) {
+            check(context.packageManager.canRequestPackageInstalls()) { "Allow Klang to install app updates, then tap Update again." }
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.updates", apk)
+            context.startActivity(Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        }
     }
 
-    /** Hands the APK to the system installer. */
-    suspend fun install(context: Context, apk: File) = withContext(Dispatchers.Main) {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.updates", apk)
-        context.startActivity(Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        })
+    /** Also removes any plugin APKs left in the old downloader's private cache. */
+    suspend fun clearDownloads(context: Context) = withContext(Dispatchers.IO) {
+        File(context.cacheDir, "updates").listFiles()?.forEach { it.deleteRecursively() }
+    }
+
+    private fun PackageInfo.identity() = UpdateIdentity(packageName, versionName, longVersionCode,
+        signingInfo?.apkContentsSigners.orEmpty().map { MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).hex() }.toSet())
+
+    private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
+
+    private fun <T> connection(url: String, read: (HttpURLConnection) -> T): T {
+        var current = url
+        repeat(6) {
+            if (Thread.interrupted()) throw InterruptedException()
+            validateUpdateUrl(current)
+            val response = URI(current).toURL().openConnection() as HttpURLConnection
+            try {
+                response.instanceFollowRedirects = false
+                response.connectTimeout = 15_000
+                response.readTimeout = 30_000
+                response.setRequestProperty("User-Agent", "Klang/${BuildConfig.VERSION_NAME}")
+                response.setRequestProperty("Accept", if (current == RELEASES) "application/vnd.github+json" else "application/octet-stream")
+                when (val status = response.responseCode) {
+                    301, 302, 303, 307, 308 -> {
+                        val location = response.getHeaderField("Location") ?: throw IOException("Invalid update redirect.")
+                        current = URI(current).resolve(location).toString()
+                    }
+                    in 200..299 -> return read(response)
+                    else -> throw IOException("Couldn't download the update (HTTP $status). Try again later.")
+                }
+            } finally {
+                response.disconnect()
+            }
+        }
+        throw IOException("Too many update redirects.")
     }
 }
