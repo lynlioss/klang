@@ -80,7 +80,7 @@ internal fun PodcastSettingsScreen(state: MusicState, model: MusicViewModel, add
                             onValueChange = { model.podcastSettings(autoClassify = it) },
                         )
                         .padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.AutoAwesome, null, tint = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.Rounded.GraphicEq, null, tint = MaterialTheme.colorScheme.primary)
                         Column(Modifier.weight(1f).padding(start = 16.dp, end = 12.dp)) {
                             Text("Classify long audio", style = MaterialTheme.typography.titleMediumEmphasized)
                             Text("Add longer recordings to Podcasts automatically", Modifier.padding(top = 3.dp),
