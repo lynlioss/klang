@@ -41,10 +41,17 @@ internal fun ExperienceNavigation(podcasts: Boolean, selected: Int, select: (Int
 private fun ExperienceDestination(id: Int, label: String, icon: androidx.compose.ui.graphics.vector.ImageVector,
     selected: Int, select: (Int) -> Unit, modifier: Modifier) {
     Column(modifier, horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
-        FilledTonalIconToggleButton(selected == id, { select(id) }, Modifier.width(56.dp).height(36.dp),
-            colors = IconButtonDefaults.filledTonalIconToggleButtonColors(containerColor = Color.Transparent)) {
-            Icon(icon, label)
+        val checked = selected == id
+        FilledTonalIconToggleButton(checked, { select(id) }, Modifier.width(56.dp).height(36.dp),
+            colors = IconButtonDefaults.filledTonalIconToggleButtonColors(
+                containerColor = Color.Transparent,
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                checkedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                checkedContentColor = MaterialTheme.colorScheme.onSurface,
+            )) {
+            Icon(icon, label, tint = if (checked) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Text(label, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+        Text(label, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelMedium,
+            color = if (checked) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
     }
 }
