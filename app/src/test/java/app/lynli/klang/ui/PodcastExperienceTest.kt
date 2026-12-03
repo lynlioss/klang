@@ -39,26 +39,25 @@ class PodcastExperienceTest {
     }
 
     @Test fun filtersOutYouTubeCreatorShowsAndShortVideos() {
+        val henke = show("henke", "Henke's Corner", "Popular with listeners of Edeltalk")
+        val letsHugo = show("hugo", "LetsHugo", "Popular with listeners of Edeltalk")
+        val zarbex = show("zarbex", "Zarbex", "Popular with listeners of Edeltalk")
         val sections = buildPodcastRecommendationSections(
-            shows = listOf(
-                show("henke", "Henke's Corner", "Popular with listeners of Edeltalk"),
-                show(
-                    "yt-creator",
-                    "Random Creator",
-                    "Popular with listeners of Edeltalk",
-                    payload = """{"id":"yt-creator","kind":"show","title":"Random Creator","description":"Watch on youtube.com/creator"}""",
-                ),
-                show(
-                    "yt-url",
-                    "Simplicissimus",
-                    "Popular with listeners of Edeltalk",
-                    payload = """{"id":"yt-url","kind":"show","title":"Simplicissimus","url":"https://youtube.com/@Simplicissimus"}""",
-                ),
-            ),
+            shows = listOf(henke, letsHugo, zarbex),
             episodes = emptyList(),
+            verifiedShows = mapOf(
+                henke.identity to true,
+                letsHugo.identity to false,
+                // Zarbex not yet verified -> hidden until verified as a real podcast
+            ),
         )
         assertEquals(1, sections.size)
         assertEquals(listOf("Henke's Corner"), sections.first().second.map { it.title })
+
+        // Median episode duration verification: YouTube channels (10-18 min) fail; real podcasts (60-140 min) pass.
+        assertFalse(isVerifiedRealPodcastShow(listOf(12 * 60_000L, 15 * 60_000L, 18 * 60_000L)))
+        assertFalse(isVerifiedRealPodcastShow(emptyList()))
+        assertTrue(isVerifiedRealPodcastShow(listOf(65 * 60_000L, 90 * 60_000L, 140 * 60_000L)))
 
         // 15-minute YouTube-style video episode is filtered out; 86-minute podcast episode is kept.
         assertTrue(isLikelyNonPodcastEpisodeMetadata(isPodcast = true, durationMs = 15 * 60_000L))
@@ -66,24 +65,26 @@ class PodcastExperienceTest {
         assertTrue(isLikelyNonPodcastEpisodeMetadata(isPodcast = true, durationMs = 45 * 60_000L, shareUrl = "https://youtu.be/abc12345678"))
     }
 
-    @Test fun episodeSubtitleIncludesEpisodeNumberDateAndShow() {
+    @Test fun episodeSubtitleIncludesEpisodeNumberDateDurationAndShow() {
         assertEquals(
-            "S4 · Episode 245 · Nov 28, 2026 · Edeltalk",
+            "S4 · Episode 245 · Nov 28, 2026 · 2 hr 20 min · Edeltalk",
             formatPodcastEpisodeSubtitle(
                 seasonNumber = 4,
                 episodeNumber = 245,
                 releaseDate = "2026-11-28",
+                durationMs = 140 * 60_000L,
                 album = "Edeltalk",
             ),
         )
     }
 
-    @Test fun episodeSubtitleFallsBackToQueuePositionAndShow() {
+    @Test fun episodeSubtitleNeverShowsMisleadingPageCount() {
         val subtitle = formatPodcastEpisodeSubtitle(
-            album = "Edeltalk",
-            queueSize = 2,
-            queueIndex = 1,
+            releaseDate = "2026-11-28",
+            durationMs = 86 * 60_000L,
+            album = "Henke's Corner",
         )
-        assertEquals("Episode 2 of 2 · Edeltalk", subtitle)
+        assertEquals("Nov 28, 2026 · 1 hr 26 min · Henke's Corner", subtitle)
+        assertFalse(subtitle.contains("of 25"))
     }
 }

@@ -654,20 +654,18 @@ internal fun podcastEpisodeSubtitle(episode: Track, queue: List<Track> = emptyLi
         seasonNumber = episode.seasonNumber,
         episodeNumber = episode.episodeNumber,
         releaseDate = episode.releaseDate,
+        durationMs = episode.durationMs,
         album = episode.album,
         artist = episode.artist,
-        queueSize = queue.size,
-        queueIndex = queueIndex,
     )
 
 internal fun formatPodcastEpisodeSubtitle(
     seasonNumber: Int = 0,
     episodeNumber: Int = 0,
     releaseDate: String = "",
+    durationMs: Long = 0L,
     album: String = "",
     artist: String = "",
-    queueSize: Int = 0,
-    queueIndex: Int = 0,
 ): String {
     val parts = mutableListOf<String>()
     when {
@@ -676,8 +674,8 @@ internal fun formatPodcastEpisodeSubtitle(
         seasonNumber > 0 -> parts += "Season $seasonNumber"
     }
     formatEpisodeReleaseDate(releaseDate)?.let { parts += it }
-    if (parts.isEmpty() && queueSize > 1 && queueIndex in 0 until queueSize) {
-        parts += "Episode ${queueIndex + 1} of $queueSize"
+    if (durationMs >= 60_000L) {
+        parts += episodeDuration(durationMs)
     }
     val show = album.takeIf { it.isNotBlank() && !it.equals("Unknown album", ignoreCase = true) }
     val publisher = artist.takeIf { it.isNotBlank() && !it.equals("Unknown artist", ignoreCase = true) }

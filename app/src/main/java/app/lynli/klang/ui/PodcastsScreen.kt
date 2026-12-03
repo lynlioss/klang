@@ -165,8 +165,55 @@ internal fun PodcastsScreen(
             if (thumbs.isNotEmpty()) model.updatePodcastEpisodeArtworks(thumbs)
         }
     }
-    val recommendationSections = remember(state.podcastRecommendations, state.podcastRecommendedEpisodes) {
-        buildPodcastRecommendationSections(state.podcastRecommendations, state.podcastRecommendedEpisodes)
+    val context = LocalContext.current
+    var verifiedShows by remember { mutableStateOf(loadVerifiedPodcastShows(context)) }
+    LaunchedEffect(state.podcastRecommendations, state.podcastRecommendedEpisodes) {
+        val current = verifiedShows.toMutableMap()
+        var changed = false
+        val validEpisodeShowKeys = state.podcastRecommendedEpisodes
+            .filterNot { isLikelyNonPodcastEpisodeMetadata(it.track.isPodcast, it.track.durationMs, it.track.shareUrl, it.track.sourcePayload) }
+            .flatMap { listOfNotNull(it.track.showId.takeIf(String::isNotBlank)?.lowercase(), it.track.album.trim().takeIf(String::isNotBlank)?.lowercase()) }
+            .toSet()
+        for (show in state.podcastRecommendations) {
+            if (show.identity in current) continue
+            if (isDuplicateOrNonPodcastSection(show.section) || isLikelyNonPodcastShow(show)) {
+                current[show.identity] = false
+                saveVerifiedPodcastShow(context, show.identity, false)
+                changed = true
+                continue
+            }
+            if (show.id.lowercase() in validEpisodeShowKeys || show.title.trim().lowercase() in validEpisodeShowKeys) {
+                current[show.identity] = true
+                saveVerifiedPodcastShow(context, show.identity, true)
+                changed = true
+                continue
+            }
+            val page = runCatching {
+                model.musicSources.podcastPage(show.providerId, show.id, 0, 5, cachedOnly = true)
+                    ?: model.musicSources.podcastPage(show.providerId, show.id, 0, 5, cachedOnly = false)
+            }.getOrNull()
+            if (page != null) {
+                val realPodcast = isVerifiedRealPodcastShow(page.episodes.map { it.durationMs })
+                current[show.identity] = realPodcast
+                saveVerifiedPodcastShow(context, show.identity, realPodcast)
+                verifiedShows = current.toMap()
+                changed = false
+            }
+        }
+        if (changed) verifiedShows = current.toMap()
+    }
+    val showArtworkById = remember(state.podcastShows, state.podcastRecommendations) {
+        (state.podcastShows + state.podcastRecommendations)
+            .mapNotNull { s -> s.artwork?.let { s.id to it } }
+            .toMap()
+    }
+    val showArtworkByTitle = remember(state.podcastShows, state.podcastRecommendations) {
+        (state.podcastShows + state.podcastRecommendations)
+            .mapNotNull { s -> s.artwork?.let { s.title.trim().lowercase() to it } }
+            .toMap()
+    }
+    val recommendationSections = remember(state.podcastRecommendations, state.podcastRecommendedEpisodes, verifiedShows) {
+        buildPodcastRecommendationSections(state.podcastRecommendations, state.podcastRecommendedEpisodes, verifiedShows)
     }
     val hasRecommendations = recommendationSections.isNotEmpty()
 
@@ -302,15 +349,20 @@ internal fun PodcastsScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         items(recEpisodes, key = { "rec-ep:${it.track.id}" }) { entry ->
+                            val resolvedTrack = if (entry.track.artworkUrl.isNullOrBlank()) {
+                                val fallbackArt = showArtworkById[entry.track.showId]
+                                    ?: showArtworkByTitle[entry.track.album.trim().lowercase()]
+                                if (fallbackArt != null) entry.track.copy(artworkUrl = fallbackArt) else entry.track
+                            } else entry.track
                             RecommendedEpisodeCard(
-                                episode = entry.track,
+                                episode = resolvedTrack,
                                 progress = state.podcastProgress[entry.track.id],
                                 onPlay = {
-                                    model.rememberPodcastEpisodes(listOf(entry.track))
-                                    model.playPodcast(entry.track)
+                                    model.rememberPodcastEpisodes(listOf(resolvedTrack))
+                                    model.playPodcast(resolvedTrack)
                                     openPlayer()
                                 },
-                                onOpenShow = { open(podcastShowForEpisode(entry.track, state)) },
+                                onOpenShow = { open(podcastShowForEpisode(resolvedTrack, state)) },
                             )
                         }
                     }
@@ -919,6 +971,7 @@ private val NonPodcastSectionKeywords = listOf(
 internal fun buildPodcastRecommendationSections(
     shows: List<SourceCollection>,
     episodes: List<PodcastHomeEpisode>,
+    verifiedShows: Map<String, Boolean>? = null,
 ): List<Triple<String, List<SourceCollection>, List<PodcastHomeEpisode>>> {
     val rejectedShowIds = mutableSetOf<String>()
     val rejectedShowTitles = mutableSetOf<String>()
@@ -938,7 +991,9 @@ internal fun buildPodcastRecommendationSections(
         if (isDuplicateOrNonPodcastSection(show.section)) return@filter false
         if (show.id.lowercase() in rejectedShowIds || show.identity.lowercase() in rejectedShowIds) return@filter false
         if (show.title.trim().lowercase() in rejectedShowTitles) return@filter false
-        !isLikelyNonPodcastShow(show)
+        if (isLikelyNonPodcastShow(show)) return@filter false
+        if (verifiedShows != null && verifiedShows[show.identity] != true) return@filter false
+        true
     }
 
     val sectionOrder = linkedMapOf<String, Pair<MutableList<SourceCollection>, MutableList<PodcastHomeEpisode>>>()
@@ -1009,4 +1064,25 @@ internal fun isLikelyNonPodcastShow(show: SourceCollection): Boolean {
         if (creatorHints.any { description.contains(it) || subtitleLower.contains(it) }) return true
     }
     return false
+}
+
+/**
+ * Verifies whether a recommended show is an actual podcast (median episode length >= 20 min)
+ * rather than a cross-posted YouTube/Twitch creator video channel.
+ */
+internal fun isVerifiedRealPodcastShow(episodeDurationsMs: List<Long>): Boolean {
+    val valid = episodeDurationsMs.filter { it > 0L }.sorted()
+    if (valid.isEmpty()) return false
+    val median = valid[valid.size / 2]
+    return median >= MinRecommendedPodcastDurationMs
+}
+
+private fun loadVerifiedPodcastShows(context: android.content.Context): Map<String, Boolean> {
+    val prefs = context.getSharedPreferences("podcast_show_filter", android.content.Context.MODE_PRIVATE)
+    return prefs.all.mapNotNull { (key, value) -> (value as? Boolean)?.let { key to it } }.toMap()
+}
+
+private fun saveVerifiedPodcastShow(context: android.content.Context, identity: String, isPodcast: Boolean) {
+    context.getSharedPreferences("podcast_show_filter", android.content.Context.MODE_PRIVATE)
+        .edit().putBoolean(identity, isPodcast).apply()
 }

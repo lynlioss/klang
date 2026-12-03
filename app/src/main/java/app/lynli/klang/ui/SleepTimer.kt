@@ -42,7 +42,10 @@ import kotlin.math.roundToInt
 
 private const val MinSleepMinutes = 5
 private const val MaxSleepMinutes = 180
-private val SleepPresets = listOf(5, 10, 15, 30, 45, 60, 90, 120)
+private val SleepPresetRows = listOf(
+    listOf(15, 30, 45),
+    listOf(60, 90, 120),
+)
 
 /**
  * Native Material 3 Expressive sleep timer sheet backed by [app.lynli.klang.playback.SleepTimerController]
@@ -207,7 +210,7 @@ internal fun SleepTimerSheet(state: MusicState, model: MusicViewModel, dismiss: 
                 }
             }
 
-            // Quick duration presets
+            // Symmetric 2x3 M3 Expressive connected ToggleButton preset grid
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     "Duration",
@@ -216,24 +219,36 @@ internal fun SleepTimerSheet(state: MusicState, model: MusicViewModel, dismiss: 
                     fontWeight = FontWeight.SemiBold,
                     color = colors.primary,
                 )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SleepPresets.forEach { preset ->
-                        val selected = !endOfTrackSelected && selectedMinutes == preset
-                        FilterChip(
-                            selected = selected,
-                            onClick = {
-                                endOfTrackSelected = false
-                                selectedMinutes = preset
-                            },
-                            leadingIcon = if (selected) {
-                                { Icon(Icons.Rounded.Check, null, Modifier.size(FilterChipDefaults.IconSize)) }
-                            } else null,
-                            label = { Text(formatSleepPreset(preset), style = MaterialTheme.typography.labelLarge) },
-                            shapes = klangFilterChipShapes(),
-                        )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SleepPresetRows.forEach { rowPresets ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            rowPresets.forEachIndexed { index, preset ->
+                                val selected = !endOfTrackSelected && selectedMinutes == preset
+                                val shapes = when (index) {
+                                    0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                    rowPresets.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                    else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                                }
+                                ToggleButton(
+                                    checked = selected,
+                                    onCheckedChange = {
+                                        endOfTrackSelected = false
+                                        selectedMinutes = preset
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shapes = shapes,
+                                ) {
+                                    Text(
+                                        formatSleepPresetCompact(preset),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -374,6 +389,13 @@ internal fun sleepTimerMenuLabel(state: MusicState): String = when (state.sleepM
 private fun formatSleepPreset(minutes: Int): String = when {
     minutes >= 60 && minutes % 60 == 0 -> "${minutes / 60} hr"
     minutes >= 60 -> "${minutes / 60} hr ${minutes % 60} min"
+    else -> "$minutes min"
+}
+
+private fun formatSleepPresetCompact(minutes: Int): String = when (minutes) {
+    60 -> "1 hr"
+    90 -> "1.5 hr"
+    120 -> "2 hr"
     else -> "$minutes min"
 }
 

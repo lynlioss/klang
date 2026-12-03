@@ -54,7 +54,7 @@ internal object ArtworkStore {
             val cache = if (large) fullCovers else covers
             val maxEdge = if (large) 1024 else 256
             cache.get(identity)?.let { return@withLock it }
-            missing.get(identity)?.takeIf { android.os.SystemClock.elapsedRealtime() - it < 30_000 }?.let { return@withLock null }
+            missing.get(identity)?.takeIf { android.os.SystemClock.elapsedRealtime() - it < 5_000 }?.let { return@withLock null }
             val dir = java.io.File(context.cacheDir, "artwork-v2").apply { mkdirs() }
             val artworkKey = java.security.MessageDigest.getInstance("SHA-256").digest(identity.toByteArray()).joinToString("") { "%02x".format(it) }
             val suffix = if (large) "-large.jpg" else ".jpg"
@@ -84,13 +84,7 @@ internal object ArtworkStore {
                             input.readNBytes(8 * 1024 * 1024 + 1).also { require(it.size <= 8 * 1024 * 1024) }
                         }
                     } else if (track.artworkUrl != null) {
-                        val connection = java.net.URI(track.artworkUrl).toURL().openConnection() as java.net.HttpURLConnection
-                        try {
-                            connection.connectTimeout = 10_000; connection.readTimeout = 15_000
-                            connection.instanceFollowRedirects = false
-                            require(connection.responseCode in 200..299)
-                            connection.inputStream.use { input -> input.readNBytes(8 * 1024 * 1024 + 1).also { require(it.size <= 8 * 1024 * 1024) } }
-                        } finally { connection.disconnect() }
+                        downloadArtworkBytes(track.artworkUrl)
                     } else { retriever.setDataSource(context, track.localUri ?: track.uri); retriever.embeddedPicture }
                 }
                     finally { retriever.release() }
@@ -129,6 +123,51 @@ internal object ArtworkStore {
         return withContext(Dispatchers.Default) {
             ArtworkColors.seed(bitmap)?.also { seeds.put(track.id, it) }
         }
+    }
+
+    private fun downloadArtworkBytes(initialUrl: String): ByteArray? {
+        val candidates = buildList {
+            add(initialUrl)
+            // YouTube high-res thumbnails (maxresdefault / sddefault) sometimes 404; fall back to hqdefault.
+            if (initialUrl.contains("i.ytimg.com/vi/") && !initialUrl.endsWith("/hqdefault.jpg")) {
+                add(initialUrl.substringBeforeLast('/') + "/hqdefault.jpg")
+            }
+        }
+        for (candidate in candidates) {
+            fetchHttpsBytes(candidate)?.let { return it }
+        }
+        return null
+    }
+
+    private fun fetchHttpsBytes(url: String): ByteArray? {
+        var current = url
+        repeat(4) {
+            val connection = runCatching { java.net.URI(current).toURL().openConnection() as java.net.HttpURLConnection }.getOrNull()
+                ?: return null
+            try {
+                connection.connectTimeout = 10_000
+                connection.readTimeout = 15_000
+                connection.instanceFollowRedirects = false
+                connection.setRequestProperty("User-Agent", "Klang/1.0 (Android)")
+                val code = connection.responseCode
+                if (code in 200..299) {
+                    return connection.inputStream.use { input ->
+                        input.readNBytes(8 * 1024 * 1024 + 1).also { require(it.size <= 8 * 1024 * 1024) }
+                    }
+                }
+                if (code in setOf(301, 302, 303, 307, 308)) {
+                    val location = connection.getHeaderField("Location")?.takeIf { it.isNotBlank() } ?: return null
+                    val resolved = runCatching { java.net.URI(current).resolve(location).toString() }.getOrNull() ?: return null
+                    if (!resolved.startsWith("https://")) return null
+                    current = resolved
+                } else {
+                    return null
+                }
+            } finally {
+                connection.disconnect()
+            }
+        }
+        return null
     }
 }
 
