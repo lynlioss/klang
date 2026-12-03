@@ -2,7 +2,7 @@ name: Release
 
 # Manual release after Checks passes. Pick a bump and the workflow bumps the version,
 # builds a signed APK, commits the bump to main, tags it and publishes the
-# release with klang.apk attached.
+# release with klang-v<version>.apk attached.
 on:
   workflow_dispatch:
     inputs:
@@ -146,8 +146,7 @@ jobs:
             exit 1
           fi
 
-          cp "$APK" klang.apk
-          sha256sum klang.apk > klang.apk.sha256
+          cp "$APK" "klang-v$VERSION.apk"
 
       - name: Commit version bump
         env:
@@ -190,19 +189,13 @@ jobs:
           tag_name: v${{ steps.version.outputs.version }}
           name: Klang ${{ steps.version.outputs.version }}
           files: |
-            klang.apk
-            klang.apk.sha256
-            app/build/outputs/mapping/release/mapping.txt
+            klang-v${{ steps.version.outputs.version }}.apk
           fail_on_unmatched_files: true
           generate_release_notes: true
           body: |
             Klang ${{ steps.version.outputs.version }} for Android 16 and newer.
 
-            Download `klang.apk` and open it on your phone. To check the download:
-
-            ```
-            sha256sum -c klang.apk.sha256
-            ```
+            Download `klang-v${{ steps.version.outputs.version }}.apk` and open it on your phone.
 
             Android will warn that Play Protect has not seen this app. That is expected
             for installs from outside Google Play: tap **More details → Install anyway**.

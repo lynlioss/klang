@@ -43,6 +43,23 @@ internal fun musicSourceDataSource(
                 val identity = spec.uri.toString()
                 val attempt = if (playback) diagnostics.loading(identity) else null
                 trace = attempt
+                if (spec.uri.scheme == "klang-source-video") {
+                    val logicalId = identity.replaceFirst("klang-source-video://", "klang-source://")
+                    val http = network.createDataSource()
+                    listeners.forEach(http::addTransferListener)
+                    source = http
+                    return openResolvedStream(resolve = { refresh ->
+                        if (refresh) streams.reject(logicalId)
+                        val resolved = (if (!refresh) streams.resolvedVideo(logicalId) else null) ?: run {
+                            val json = runBlocking { streams.resolve(logicalId, playback, null) }
+                            MusicSourceProtocol.optionalVideoStream(json)
+                                ?: throw IOException("Video stream is no longer available.")
+                        }
+                        spec.withUri(Uri.parse(resolved.first)).withAdditionalHeaders(resolved.second)
+                    }, open = { resolvedSpec ->
+                        http.open(resolvedSpec)
+                    }, close = http::close)
+                }
                 if (spec.uri.scheme != "klang-source") return attempt.measure("Open media") { open(network, spec) }
                 val local = attempt.measure("Look for downloaded audio") {
                     store.ensureDeviceLibrary()

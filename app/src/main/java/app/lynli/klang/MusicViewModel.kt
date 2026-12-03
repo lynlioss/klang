@@ -69,13 +69,20 @@ import kotlinx.coroutines.withContext
 
 data class MusicState(
     val podcasts: List<Track> = emptyList(),
+    val inProgressPodcasts: List<Track> = emptyList(),
     val podcastPreferences: PodcastPreferences = PodcastPreferences(),
     val podcastProgress: Map<String, EpisodeProgress> = emptyMap(),
     val podcastShows: List<SourceCollection> = emptyList(),
+    val savedPodcastShowIds: Set<String> = emptySet(),
+    val podcastRecommendations: List<SourceCollection> = emptyList(),
+    val podcastRecommendedEpisodes: List<app.lynli.klang.plugins.PodcastHomeEpisode> = emptyList(),
+    val podcastSpeed: Float = 1f,
+    val podcastVideoQuality: String = "auto",
+    val podcastCinemaMode: Boolean = true,
     val tracks: List<Track> = emptyList(), val loading: Boolean = true,
     val busy: Boolean = false, val permission: Boolean = false,
     val current: Track? = null, val playing: Boolean = false, val connected: Boolean = false,
-    val videoAvailable: Boolean = false, val mediaReady: Boolean = false,
+    val videoAvailable: Boolean = false, val videoSizeAvailable: Boolean = false, val mediaReady: Boolean = false,
     val playWhenReady: Boolean = false, val buffering: Boolean = false, val hasPreviousTrack: Boolean = false, val hasNextTrack: Boolean = false,
     val position: Long = 0, val duration: Long = 0, val queue: List<Track> = emptyList(),
     val playbackDiscontinuity: Long = 0,
@@ -132,6 +139,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         podcastPreferences = PodcastPreferences(prefs.getBoolean("podcastsEnabled", false),
             prefs.getBoolean("podcastAutoClassify", true), prefs.getInt("podcastThreshold", 10)),
         podcastProgress = podcastProgress.progress.value,
+        savedPodcastShowIds = prefs.getStringSet("savedPodcastShows", emptySet()).orEmpty().toSet(),
+        podcastSpeed = prefs.getFloat("podcastSpeed", 1f),
+        podcastVideoQuality = prefs.getString("podcastVideoQuality", "auto") ?: "auto",
+        podcastCinemaMode = prefs.getBoolean("podcastCinemaMode", true),
         onboardingComplete = prefs.getBoolean("onboardingComplete", false),
         analyticsConsent = analytics.consent,
         developerMode = prefs.getBoolean(app.lynli.klang.playback.DEVELOPER_MODE, false),
@@ -177,6 +188,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private var shownLibrary: List<Track>? = null
     private var shownHidden: List<Track>? = null
     private var shownQueue = emptyList<Track>()
+    internal val podcastQualities = SourceStreams.get(application).podcastQualities
+    private val locallySavedShows = mutableMapOf<String, SourceCollection>()
+    private val showSaveOverrides = mutableMapOf<String, Boolean>()
+    private val showSaveJobs = mutableMapOf<String, Job>()
     private val favoriteJobs = mutableMapOf<String, Job>()
     private val favoriteOverrides = mutableMapOf<String, Boolean>()
     private val favoriteAccounts = mutableMapOf<String, Pair<String, String?>>()
@@ -202,6 +217,20 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch { podcastProgress.progress.collect { progress ->
             mutableState.update { it.copy(podcastProgress = progress) }
+            val currentKnown = (mutableState.value.inProgressPodcasts + mutableState.value.podcasts).associateBy(Track::id)
+            val missing = progress.keys.filter { it !in currentKnown }
+            if (missing.isNotEmpty()) {
+                val loaded = withContext(Dispatchers.IO) {
+                    missing.mapNotNull { id ->
+                        queueTracks[id] ?: musicSources.storedTrack(id)?.let { metadataStore.apply(it, mutableState.value.podcastPreferences) }
+                    }
+                }
+                if (loaded.isNotEmpty()) {
+                    mutableState.update { state ->
+                        state.copy(inProgressPodcasts = (state.inProgressPodcasts + loaded).distinctBy(Track::id))
+                    }
+                }
+            }
         } }
         viewModelScope.launch {
             app.lynli.klang.playback.SourcePlaybackNotices.failures.collect { (id, detail) ->
@@ -288,22 +317,43 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val snapshot = mutableState.value
         val enabled = musicSources.entries().map { it.manifest.id }.toSet()
         val savedFavorites = prefs.getStringSet("favorites", emptySet()).orEmpty().toSet()
-        val ids = (prefs.getStringSet("podcastEpisodes", emptySet()).orEmpty() + snapshot.playlists.flatMap { it.trackIds } + savedFavorites + favoriteOverrides.filterValues { it }.keys).distinct()
-        val (combined, retainedFavorites) = withContext(Dispatchers.IO) {
+        val progressIds = podcastProgress.progress.value.keys
+        val ids = (snapshot.playlists.flatMap { it.trackIds } + savedFavorites + favoriteOverrides.filterValues { it }.keys).distinct()
+        val (combined, retainedFavorites, inProgress) = withContext(Dispatchers.IO) {
             val retained = ids.mapNotNull(musicSources::storedTrack).filter { track ->
                 retainSourceSong(track.offline, track.providerId in enabled,
                     runCatching { org.json.JSONObject(track.sourcePayload.orEmpty()).optString("accountRevision") }.getOrNull(),
                     track.providerId?.let(musicSources::accountRevision))
             }
-            musicSources.unify(deviceTracks + library.tracks + retained).map { metadataStore.apply(it, snapshot.podcastPreferences) } to
-                savedFavorites.filter { !it.startsWith("klang-source:") || retained.any { track -> track.id == it } }.toSet()
+            val unified = musicSources.unify(deviceTracks + library.tracks + retained).map { metadataStore.apply(it, snapshot.podcastPreferences) }
+            val byId = unified.associateBy(Track::id)
+            val progressTracks = progressIds.mapNotNull { id ->
+                byId[id] ?: queueTracks[id] ?: musicSources.storedTrack(id)?.let { metadataStore.apply(it, snapshot.podcastPreferences) }
+            }.filter { it.isPodcast }
+            Triple(
+                unified,
+                savedFavorites.filter { !it.startsWith("klang-source:") || retained.any { track -> track.id == it } }.toSet(),
+                progressTracks,
+            )
         }
         favoriteOverrides.entries.removeAll { (id, value) -> favoriteJobs[id]?.isActive != true && (id in library.favorites) == value }
         val rawFavorites = (retainedFavorites + library.favorites + favoriteOverrides.filterValues { it }.keys) - favoriteOverrides.filterValues { !it }.keys
         val favorites = rawFavorites + combined.filter { track -> track.identities.any { it in rawFavorites } }.flatMap { it.identities }
-        mutableState.update { state -> state.copy(tracks = combined.filterNot { it.id in state.hiddenIds || it.isPodcast },
+        val libraryShows = library.collections.filter { it.kind == "show" }
+        val libraryShowIds = libraryShows.map { it.identity }.toSet()
+        showSaveOverrides.entries.removeAll { (id, value) -> showSaveJobs[id]?.isActive != true && (id in libraryShowIds) == value }
+        val localSavedShowIds = prefs.getStringSet("savedPodcastShows", emptySet()).orEmpty()
+        val savedShowIds = (libraryShowIds + localSavedShowIds + showSaveOverrides.filterValues { it }.keys) - showSaveOverrides.filterValues { !it }.keys
+        val resolvedShows = (libraryShows + locallySavedShows.values).distinctBy { it.identity }.filter { it.identity in savedShowIds }
+        val recommendedShows = (library.podcastHome + library.home.filter { it.kind == "show" }).distinctBy { it.identity }
+        mutableState.update { state -> state.copy(
+            tracks = combined.filterNot { it.id in state.hiddenIds || it.isPodcast },
             podcasts = combined.filter { it.id !in state.hiddenIds && it.isPodcast },
-            podcastShows = (library.collections + library.home).filter { it.kind == "show" }.distinctBy { it.identity },
+            inProgressPodcasts = inProgress.filterNot { it.id in state.hiddenIds },
+            podcastShows = resolvedShows,
+            savedPodcastShowIds = savedShowIds,
+            podcastRecommendations = recommendedShows,
+            podcastRecommendedEpisodes = library.podcastHomeEpisodes,
             hiddenTracks = combined.filter { it.id in state.hiddenIds }, favorites = favorites,
             sourceCollections = library.collections.filter { it.kind != "show" }, sourceHome = library.home.filter { it.kind != "show" },
             sourceConnections = library.connections, sourceSyncing = library.syncing) }
@@ -569,12 +619,72 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         refresh()
     }
     fun rememberPodcastEpisodes(episodes: List<Track>) {
-        val ids = prefs.getStringSet("podcastEpisodes", emptySet()).orEmpty() + episodes.map { it.id }
-        prefs.edit().putStringSet("podcastEpisodes", ids).apply()
-        mutableState.update { state -> state.copy(podcasts = (state.podcasts + episodes).distinctBy(Track::id).filterNot { it.id in state.hiddenIds }) }
+        // Keep episodes available in playback lookup without adding unliked shows to "Your shows".
+        episodes.forEach { queueTracks[it.id] = it }
+    }
+    fun toggleSavePodcastShow(showId: String, source: SourceCollection?) {
+        val currentlySaved = showId in mutableState.value.savedPodcastShowIds
+        val save = !currentlySaved
+        if (source != null) {
+            if (save) locallySavedShows[source.identity] = source else locallySavedShows.remove(source.identity)
+        }
+        val provider = source?.providerId
+        val canSyncRemote = provider != null && musicSources.entries().any {
+            it.manifest.id == provider && "library.write" in requireNotNull(it.manifest.musicSource).capabilities
+        }
+        if (canSyncRemote && source != null && provider != null) {
+            showSaveOverrides[showId] = save
+            showSaveJobs[showId]?.cancel()
+            val updatedIds = if (save) mutableState.value.savedPodcastShowIds + showId else mutableState.value.savedPodcastShowIds - showId
+            val updatedShows = if (save) (mutableState.value.podcastShows + source).distinctBy { it.identity }
+                else mutableState.value.podcastShows.filterNot { it.identity == showId }
+            mutableState.update { it.copy(savedPodcastShowIds = updatedIds, podcastShows = updatedShows) }
+            showSaveJobs[showId] = viewModelScope.launch {
+                try {
+                    musicSources.call(provider, if (save) "library.save" else "library.remove",
+                        org.json.JSONObject().put("ids", org.json.JSONArray().put(source.id)))
+                    musicSources.requestSync()
+                    message(if (save) "Added to Your shows" else "Removed from Your shows")
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (e: Exception) {
+                    showSaveOverrides.remove(showId)
+                    applySourceLibrary(musicSources.library.value)
+                    message(e.message ?: "Couldn't update your shows. Try again.")
+                }
+            }
+            return
+        }
+        val stored = prefs.getStringSet("savedPodcastShows", emptySet()).orEmpty().toMutableSet()
+        if (save) stored.add(showId) else stored.remove(showId)
+        prefs.edit().putStringSet("savedPodcastShows", stored).apply()
+        val updatedIds = if (save) mutableState.value.savedPodcastShowIds + showId else mutableState.value.savedPodcastShowIds - showId
+        val updatedShows = if (source != null && save) (mutableState.value.podcastShows + source).distinctBy { it.identity }
+            else if (!save) mutableState.value.podcastShows.filterNot { it.identity == showId }
+            else mutableState.value.podcastShows
+        mutableState.update { it.copy(savedPodcastShowIds = updatedIds, podcastShows = updatedShows) }
+        message(if (save) "Added to Your shows" else "Removed from Your shows")
+    }
+    fun updatePodcastEpisodeArtworks(updates: Map<String, String>) {
+        if (updates.isEmpty()) return
+        updates.forEach { (id, url) -> queueTracks[id]?.let { queueTracks[id] = it.copy(artworkUrl = url) } }
+        mutableState.update { state ->
+            fun patch(track: Track) = updates[track.id]?.let { track.copy(artworkUrl = it) } ?: track
+            state.copy(
+                podcasts = state.podcasts.map(::patch),
+                inProgressPodcasts = state.inProgressPodcasts.map(::patch),
+                podcastRecommendedEpisodes = state.podcastRecommendedEpisodes.map { it.copy(track = patch(it.track)) },
+                current = state.current?.let(::patch),
+                queue = state.queue.map(::patch),
+            )
+        }
+    }
+    fun refreshPodcastRecommendations() {
+        viewModelScope.launch { musicSources.refreshPodcastHome() }
     }
     fun playPodcast(episode: Track, episodes: List<Track> = listOf(episode)) {
         if (!state.value.podcastPreferences.enabled) podcastSettings(enabled = true)
+        queueTracks[episode.id] = episode
+        episodes.forEach { queueTracks[it.id] = it }
         val queue = episodes.filter { it.isPodcast }
         val index = queue.indexOfFirst { it.id == episode.id }
         if (index >= 0) play(queue, index, sourceId = "podcast:${episode.podcastShowKey}")
@@ -584,7 +694,30 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun podcastSpeed(speed: Float) {
         val value = speed.coerceIn(.5f, 3f)
         prefs.edit().putFloat("podcastSpeed", value).apply()
+        mutableState.update { it.copy(podcastSpeed = value) }
         controller?.setPlaybackSpeed(value)
+    }
+    fun setPodcastCinemaMode(enabled: Boolean) {
+        prefs.edit().putBoolean("podcastCinemaMode", enabled).apply()
+        mutableState.update { it.copy(podcastCinemaMode = enabled) }
+    }
+    fun setPodcastVideoQuality(quality: String) {
+        SourceStreams.get(getApplication()).setVideoQuality(quality)
+        mutableState.update { it.copy(podcastVideoQuality = quality) }
+        val player = controller ?: return
+        val current = mutableState.value.current
+        if (current?.isPodcast == true && current.providerId != null && !current.offline) {
+            val pos = player.currentPosition.coerceAtLeast(0)
+            val index = player.currentMediaItemIndex
+            val shouldPlay = player.playWhenReady
+            val items = (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }
+            if (items.isNotEmpty() && index in items.indices) {
+                player.setMediaItems(items, index, pos)
+                player.prepare()
+                if (shouldPlay) player.play() else player.pause()
+                syncPlayer()
+            }
+        }
     }
     fun next() { controller?.seekToNextMediaItem() }
     fun previous() { controller?.let { if (it.currentPosition > 3000) it.seekTo(0) else it.seekToPreviousMediaItem() } }
@@ -906,6 +1039,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             playWhenReady = player.playWhenReady, hasPreviousTrack = player.hasPreviousMediaItem(), hasNextTrack = player.hasNextMediaItem(),
             buffering = player.playbackState == Player.STATE_BUFFERING, mediaReady = player.playbackState == Player.STATE_READY,
             videoAvailable = player.currentTracks.groups.any { group -> group.type == androidx.media3.common.C.TRACK_TYPE_VIDEO && group.isSelected },
+            videoSizeAvailable = player.videoSize.width > 0 && player.videoSize.height > 0,
             queueIndex = player.currentMediaItemIndex, playing = player.isPlaying, position = player.currentPosition.coerceAtLeast(0),
             duration = player.duration.takeIf { value -> value > 0 } ?: player.currentMediaItem?.mediaMetadata?.extras?.getLong("durationMs") ?: 0,
             queue = shownQueue,

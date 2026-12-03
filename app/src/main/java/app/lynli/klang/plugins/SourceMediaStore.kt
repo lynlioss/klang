@@ -125,14 +125,26 @@ internal class SourceMediaStore(private val context: Context) {
         keys().asSequence().filter { it.startsWith("_klang") }.toList().forEach(::remove)
     }
 
+    @Synchronized fun updateArtwork(identity: String, artworkUrl: String) {
+        if (!artworkUrl.startsWith("https://")) return
+        val item = read(identity) ?: return
+        if (item.optString("artwork") == artworkUrl) return
+        item.put("artwork", artworkUrl)
+        write(identity, item)
+        cachedLibrary = null
+    }
+
     /** Remember only the public audio-cache key and a validated public YouTube recording identity. */
     @Synchronized fun rememberPlayback(identity: String, cacheKey: String, scope: String, pluginVersion: String, metadata: JSONObject?) {
         if (!cacheKey.matches(Regex("[a-f0-9]{64}"))) return
         val item = read(identity) ?: return
-        if (item.optString("_klangPlaybackCacheKey") == cacheKey && item.optString("_klangPlaybackCacheScope") == scope &&
+        val ytThumb = metadata?.optString("thumbnail")?.takeIf { it.startsWith("https://") }
+        val artworkChanged = ytThumb != null && item.optString("artwork") != ytThumb
+        if (!artworkChanged && item.optString("_klangPlaybackCacheKey") == cacheKey && item.optString("_klangPlaybackCacheScope") == scope &&
             item.optJSONObject("_klangRecording")?.let { it.optString("id").matches(Regex("[A-Za-z0-9_-]{11}")) } == true) return
         item.put("_klangPlaybackCacheKey", cacheKey).put("_klangPlaybackCacheScope", scope)
             .put("_klangPlaybackPluginVersion", pluginVersion)
+        if (ytThumb != null) item.put("artwork", ytThumb)
         val id = metadata?.optString("id").orEmpty()
         if (id.matches(Regex("[A-Za-z0-9_-]{11}"))) {
             item.put("_klangRecording", JSONObject().put("id", id)
@@ -230,7 +242,10 @@ internal class SourceMediaStore(private val context: Context) {
         check(revision == accountRevision(plugin.id)) { "The source account changed during synchronization." }
         val ids = items.distinctBy { it.getString("id") }.map { item ->
             val value = JSONObject(item.toString()).put("accountRevision", revision)
-            if (value.optString("kind") in setOf("track", "episode")) track(plugin, value)
+            if (kind == "podcast_home") {
+                if (value.optString("kind") == "episode") track(plugin, value)
+                write("entity:${plugin.id}:$kind:${value.getString("id")}", value)
+            } else if (value.optString("kind") in setOf("track", "episode")) track(plugin, value)
             else write("entity:${plugin.id}:$kind:${value.getString("id")}", value)
             value.getString("id")
         }
@@ -278,9 +293,27 @@ internal class SourceMediaStore(private val context: Context) {
         fun entities(kind: String) = providerIds.flatMap { providerId -> libraryIds(providerId, kind).mapNotNull { id ->
             read("entity:$providerId:$kind:$id")?.let { sourceCollection(providerId, it) }
         } }
-        return SourceLibrary(tracks = (offline.mapNotNull(::lookup) + savedTracks + providerIds.flatMap { id -> libraryIds(id, "episode").mapNotNull { lookup(identity(id, it)) } }).distinctBy(Track::id), favorites = favorites,
-            collections = listOf("album", "playlist", "artist", "folder", "show").flatMap(::entities).distinctBy { it.identity }, home = entities("home"))
-            .also { cachedLibrary = providerIds.toSet() to it }
+        val podcastHomeShows = mutableListOf<SourceCollection>()
+        val podcastHomeEpisodes = mutableListOf<PodcastHomeEpisode>()
+        providerIds.forEach { providerId ->
+            libraryIds(providerId, "podcast_home").forEach { id ->
+                val raw = read("entity:$providerId:podcast_home:$id") ?: return@forEach
+                val section = raw.optString("section")
+                if (raw.optString("kind") == "episode") {
+                    lookup(identity(providerId, id))?.let { podcastHomeEpisodes += PodcastHomeEpisode(section, it) }
+                } else if (raw.optString("kind") == "show") {
+                    podcastHomeShows += sourceCollection(providerId, raw)
+                }
+            }
+        }
+        return SourceLibrary(
+            tracks = (offline.mapNotNull(::lookup) + savedTracks + providerIds.flatMap { id -> libraryIds(id, "episode").mapNotNull { lookup(identity(id, it)) } }).distinctBy(Track::id),
+            favorites = favorites,
+            collections = listOf("album", "playlist", "artist", "folder", "show").flatMap(::entities).distinctBy { it.identity },
+            home = entities("home"),
+            podcastHome = podcastHomeShows.distinctBy { it.identity },
+            podcastHomeEpisodes = podcastHomeEpisodes.distinctBy { it.track.id },
+        ).also { cachedLibrary = providerIds.toSet() to it }
     }
     /** Upgrade files downloaded before the unified library had an explicit offline index. */
     @Synchronized private fun offlineIds(providerId: String): List<String> {
@@ -309,7 +342,7 @@ internal class SourceMediaStore(private val context: Context) {
     fun cache(providerId: String, args: JSONObject, result: JSONObject) = write(cacheKey(providerId, args), JSONObject(result.toString()).put("cacheProvider", providerId))
     fun cached(providerId: String, args: JSONObject) = read(cacheKey(providerId, args))
     companion object {
-        private val LIBRARY_KINDS = setOf("track", "album", "playlist", "artist", "folder", "home", "episode", "show")
+        private val LIBRARY_KINDS = setOf("track", "album", "playlist", "artist", "folder", "home", "podcast_home", "episode", "show")
         private val lock = Any()
         private var instance: SourceMediaStore? = null
         fun get(context: Context): SourceMediaStore = synchronized(lock) { instance ?: SourceMediaStore(context.applicationContext).also { instance = it } }

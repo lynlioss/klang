@@ -34,12 +34,20 @@ internal object MusicSourceProtocol {
         }
         return result
     }
-    fun stream(result: JSONObject): Pair<String, Map<String, String>> {
-        val url = result.getString("url"); val uri = URI(url)
+    fun stream(result: JSONObject): Pair<String, Map<String, String>> =
+        validatedStream(result.getString("url"), result.optJSONObject("headers"))
+
+    fun optionalVideoStream(result: JSONObject): Pair<String, Map<String, String>>? {
+        val url = result.optString("videoUrl").takeIf { it.isNotBlank() && it != "null" } ?: return null
+        val headers = result.optJSONObject("videoHeaders") ?: result.optJSONObject("headers")
+        return validatedStream(url, headers)
+    }
+
+    private fun validatedStream(url: String, json: JSONObject?): Pair<String, Map<String, String>> {
+        val uri = URI(url)
         require(url.length <= 16_384 && uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null) {
             "The source returned an invalid stream address."
         }
-        val json = result.optJSONObject("headers")
         val headers = json?.keys()?.asSequence()?.associateWith { json.getString(it) }.orEmpty()
         require(headers.size <= 20 && headers.all { (key, value) -> key.matches(Regex("[A-Za-z0-9-]+")) &&
             key.lowercase() !in setOf("host", "content-length", "connection") && value.length <= 8192 && '\r' !in value && '\n' !in value }) {

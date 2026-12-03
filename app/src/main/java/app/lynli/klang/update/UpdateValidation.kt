@@ -9,7 +9,11 @@ internal const val MAX_UPDATE_BYTES = 64L * 1024 * 1024
 data class UpdateInfo(val version: String, val url: String, val sha256: String, val size: Long) {
     init {
         require(version.matches(Regex("[0-9]+\\.[0-9]+\\.[0-9]+"))) { "Invalid update version." }
-        require(url == "https://github.com/lynlioss/klang/releases/download/v$version/klang.apk") {
+        val allowedUrls = setOf(
+            "https://github.com/lynlioss/klang/releases/download/v$version/klang-v$version.apk",
+            "https://github.com/lynlioss/klang/releases/download/v$version/klang.apk",
+        )
+        require(url in allowedUrls) {
             "The update must come from Klang's official release."
         }
         require(sha256.matches(Regex("[a-fA-F0-9]{64}"))) { "The update has no valid checksum." }
@@ -23,8 +27,10 @@ internal fun parseUpdateRelease(release: JSONObject, currentVersion: String): Up
     val version = tag.removePrefix("v")
     if (tag != "v$version" || !isNewerVersion(version, currentVersion)) return null
     val assets = release.getJSONArray("assets")
-    val apk = (0 until assets.length()).map(assets::getJSONObject)
-        .singleOrNull { it.optString("name") == "klang.apk" } ?: return null
+    val assetList = (0 until assets.length()).map(assets::getJSONObject)
+    val apk = assetList.singleOrNull { it.optString("name") == "klang-v$version.apk" }
+        ?: assetList.singleOrNull { it.optString("name") == "klang.apk" }
+        ?: return null
     val digest = apk.getString("digest")
     require(digest.startsWith("sha256:")) { "The update has no SHA-256 checksum." }
     return UpdateInfo(version, apk.getString("browser_download_url"), digest.removePrefix("sha256:"), apk.getLong("size"))

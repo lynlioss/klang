@@ -130,15 +130,16 @@ class PlaybackService : MediaSessionService() {
         }
         player = ExoPlayer.Builder(this, renderers).setSeekBackIncrementMs(15_000).setSeekForwardIncrementMs(30_000).setLoadControl(androidx.media3.exoplayer.DefaultLoadControl.Builder()
             .setBufferDurationsMs(15_000, 50_000, 300, 1_500).build()).setMediaSourceFactory(
-            androidx.media3.exoplayer.source.DefaultMediaSourceFactory(musicSourceDataSource(this))
-                .setLoadErrorHandlingPolicy(object : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(3) {
-                    override fun getRetryDelayMsFor(info: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo): Long {
-                        if (info.exception is SourceServiceException || info.exception is SourceResolveTimeout ||
-                            info.exception is SourceEncodingChanged ||
-                            info.exception is SourceRangeInterrupted || info.errorCount > 3) return C.TIME_UNSET
-                        return super.getRetryDelayMsFor(info)
-                    }
-                })).build().apply {
+            PodcastMediaSourceFactory(this,
+                androidx.media3.exoplayer.source.DefaultMediaSourceFactory(musicSourceDataSource(this))
+                    .setLoadErrorHandlingPolicy(object : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(3) {
+                        override fun getRetryDelayMsFor(info: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                            if (info.exception is SourceServiceException || info.exception is SourceResolveTimeout ||
+                                info.exception is SourceEncodingChanged ||
+                                info.exception is SourceRangeInterrupted || info.errorCount > 3) return C.TIME_UNSET
+                            return super.getRetryDelayMsFor(info)
+                        }
+                    }))).build().apply {
             // Offload/passthrough would bypass PCM effects; keep all music in the processing chain.
             trackSelectionParameters = trackSelectionParameters.buildUpon().setAudioOffloadPreferences(
                 TrackSelectionParameters.AudioOffloadPreferences.Builder().setAudioOffloadMode(

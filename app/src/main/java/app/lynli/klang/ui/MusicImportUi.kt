@@ -36,8 +36,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun DownloadStatusButton(controller: ImportController, open: () -> Unit) {
     val allBatches by controller.store.batches.collectAsStateWithLifecycle()
-    val preferences = podcastDownloadPreferences()
-    val batches = allBatches.map { it.copy(entries = it.entries.filter { entry -> !entry.song.isPodcast(preferences) }) }.filter { it.entries.isNotEmpty() }
+    val batches = allBatches.filter { it.entries.isNotEmpty() }
     val pending = batches.any { it.pending }
     val warning = batches.any { it.warnings }
     val completed = batches.any { it.complete > 0 }
@@ -46,10 +45,10 @@ internal fun DownloadStatusButton(controller: ImportController, open: () -> Unit
     val scheme = MaterialTheme.motionScheme
     LaunchedEffect(pending, warning, completed) {
         if (!pending && !warning && completed) { delay(3_000); allBatches.forEach { batch -> batch.entries.forEachIndexed { index, entry ->
-            if (!entry.song.isPodcast(preferences) && entry.phase == ImportPhase.COMPLETE) controller.store.dismissEntry(batch.id, index)
+            if (entry.phase == ImportPhase.COMPLETE) controller.store.dismissEntry(batch.id, index)
         } } }
         else if (!pending && !warning && batches.isNotEmpty()) allBatches.forEach { batch -> batch.entries.forEachIndexed { index, entry ->
-            if (!entry.song.isPodcast(preferences) && entry.phase == ImportPhase.COMPLETE) controller.store.dismissEntry(batch.id, index)
+            if (entry.phase == ImportPhase.COMPLETE) controller.store.dismissEntry(batch.id, index)
         } }
     }
     AnimatedVisibility(pending || warning || completed,
@@ -174,10 +173,9 @@ internal fun MusicImportSheet(controller: ImportController, localFiles: () -> Un
 }
 
 @Composable
-internal fun DownloadProgressSheet(controller: ImportController, podcasts: Boolean = false, dismiss: () -> Unit) {
+internal fun DownloadProgressSheet(controller: ImportController, dismiss: () -> Unit) {
     val allBatches by controller.store.batches.collectAsStateWithLifecycle()
-    val preferences = podcastDownloadPreferences()
-    fun matches(entry: ImportEntry) = entry.phase != ImportPhase.CANCELLED && entry.song.isPodcast(preferences) == podcasts
+    fun matches(entry: ImportEntry) = entry.phase != ImportPhase.CANCELLED
     val batches = allBatches.filter { it.entries.any(::matches) }
     val selected = batches.flatMap { batch -> batch.entries.mapIndexedNotNull { index, entry ->
         if (matches(entry)) Triple(batch.id, index, entry) else null
@@ -228,7 +226,7 @@ internal fun DownloadProgressSheet(controller: ImportController, podcasts: Boole
                 batches.forEach { batch ->
                     if (batch.entries.any { matches(it) && it.phase == ImportPhase.DUPLICATE }) item(key = "warning-${batch.id}") {
                         Text(buildString {
-                            append(if (podcasts) "These episodes are already on this device." else "These songs are already on your device. Download only if you want another copy.")
+                            append("These items are already on your device. Download only if you want another copy.")
                             if (duplicateCount > 1) append(" Hold “Download anyway” to decide for all duplicates at once.")
                         }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }

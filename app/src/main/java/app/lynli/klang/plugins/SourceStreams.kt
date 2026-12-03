@@ -5,10 +5,13 @@ import app.lynli.klang.playback.PlaybackAttempt
 import app.lynli.klang.playback.SourceAudioCache
 import app.lynli.klang.playback.measure
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 /** Bounded, memory-only stream preparation shared by browsing, playback and seeks. */
 internal class SourceStreams private constructor(private val context: Context) {
@@ -27,6 +30,21 @@ internal class SourceStreams private constructor(private val context: Context) {
     private val accountLock = Mutex()
     private val rejected = mutableSetOf<String>()
     private val resolving = mutableMapOf<String, Int>()
+    private val videoStreams = ConcurrentHashMap<String, Pair<String, Map<String, String>>>()
+    private val mutableQualities = MutableStateFlow<Map<String, Pair<String, List<VideoQualityOption>>>>(emptyMap())
+    val podcastQualities = mutableQualities.asStateFlow()
+    private val appPrefs = context.getSharedPreferences("klang", Context.MODE_PRIVATE)
+    @Volatile var preferredVideoQuality: String = appPrefs.getString("podcastVideoQuality", "auto") ?: "auto"
+        private set
+
+    fun setVideoQuality(quality: String) {
+        preferredVideoQuality = quality
+        appPrefs.edit().putString("podcastVideoQuality", quality).apply()
+        videoStreams.clear()
+        requests.invalidate()
+    }
+
+    fun resolvedVideo(identity: String): Pair<String, Map<String, String>>? = videoStreams[identity]
 
     @Synchronized fun isResolving(identity: String) = identity in resolving
     @Volatile private var playbackFailure: Pair<String, String>? = null
@@ -76,27 +94,48 @@ internal class SourceStreams private constructor(private val context: Context) {
         }
         val revision = account.optString("revision").ifBlank { "public" }
         val playbackRevision = account.optString("playbackRevision").ifBlank { "default" }
+        val itemJson = withContext(Dispatchers.IO) { store.item(identity) }
+        val isEpisode = itemJson.optString("kind") == "episode"
+        val quality = if (isEpisode) preferredVideoQuality else "default"
         withContext(Dispatchers.IO) {
             if (store.acceptAccount(plugin.manifest.id, revision, playbackRevision)) {
                 requests.invalidate()
+                videoStreams.clear()
                 SourceAudioCache.get(context).invalidate()
             }
         }
-        val key = "$identity|${plugin.manifest.version}|$revision|$playbackRevision"
+        val key = "$identity|${plugin.manifest.version}|$revision|$playbackRevision|$quality"
         // Reuse speculative work for the selected song and retry foreground if the source sheds it.
         var contactedPlugin = false
         val result = requests.get(key, playback) {
             contactedPlugin = true
             val refresh = synchronized(this) { identity in rejected }
-            val args = JSONObject().put("item", withContext(Dispatchers.IO) { store.item(identity) })
+            val args = JSONObject().put("item", itemJson)
                 // The source may shed speculative prefetch at capacity; playback must never be dropped.
                 .put("playback", playback)
+            if (isEpisode) args.put("quality", quality)
             if (refresh) args.put("refresh", true)
             if (trace != null) args.put("playbackDiagnostics", true)
             val stream = trace.measure("Wait for plugin stream response") {
                 MusicSourceClient.call(context, plugin, "stream.resolve", args, trace?.pluginEvents())
             }
             MusicSourceProtocol.stream(stream)
+            val optionalVideo = MusicSourceProtocol.optionalVideoStream(stream)
+            if (optionalVideo != null) videoStreams[identity] = optionalVideo else videoStreams.remove(identity)
+            if (isEpisode) {
+                val parsedQualities = stream.optJSONArray("qualities")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { idx ->
+                        val q = arr.optJSONObject(idx) ?: return@mapNotNull null
+                        val id = q.optString("id").takeIf(String::isNotBlank) ?: return@mapNotNull null
+                        val label = q.optString("label").ifBlank { id }
+                        VideoQualityOption(id, label, q.optInt("height"), q.optBoolean("audioOnly"))
+                    }
+                }.orEmpty()
+                if (parsedQualities.isNotEmpty()) {
+                    val selected = stream.optString("selectedQuality").ifBlank { quality }
+                    mutableQualities.value = mutableQualities.value + (identity to (selected to parsedQualities))
+                }
+            }
             stream.put("_klangCacheKey", sourceAudioKey(key, stream))
             synchronized(this) { rejected.remove(identity) }
             PreparedStream(JSONObject(stream.toString()), stream.optLong("expiresAt", System.currentTimeMillis() + 60_000))
@@ -121,19 +160,20 @@ internal class SourceStreams private constructor(private val context: Context) {
     }
     @Synchronized fun reject(identity: String) {
         rejected.add(identity)
+        videoStreams.remove(identity)
         requests.invalidate("$identity|")
     }
     @Synchronized fun observeAccount(id: String, account: JSONObject) {
         val previous = accounts[id]?.second
         if (previous != null && (previous.optString("revision") != account.optString("revision") ||
                 previous.optString("playbackRevision") != account.optString("playbackRevision"))) {
-            requests.invalidate(); preparation.reset(); rejected.clear()
+            requests.invalidate(); videoStreams.clear(); preparation.reset(); rejected.clear()
             SourceAudioCache.get(context).invalidate()
         }
         accounts[id] = System.currentTimeMillis() to JSONObject(account.toString())
     }
     @Synchronized fun invalidate() {
-        requests.invalidate(); preparation.reset(); accounts.clear(); rejected.clear(); installed = null; playbackFailure = null
+        requests.invalidate(); videoStreams.clear(); preparation.reset(); accounts.clear(); rejected.clear(); installed = null; playbackFailure = null
         SourceAudioCache.get(context).invalidate()
     }
     companion object {

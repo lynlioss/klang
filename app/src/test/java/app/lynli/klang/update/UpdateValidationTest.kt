@@ -10,9 +10,9 @@ class UpdateValidationTest {
     private val installed = UpdateIdentity("io.github.lynlioss.klang", "1.0.28", 51, setOf("release-key"))
     private val updated = installed.copy(version = "1.0.29", versionCode = 52)
 
-    private fun release() = JSONObject().put("tag_name", "v1.0.29").put("draft", false).put("prerelease", false)
-        .put("assets", JSONArray().put(JSONObject().put("name", "klang.apk")
-            .put("browser_download_url", "https://github.com/lynlioss/klang/releases/download/v1.0.29/klang.apk")
+    private fun release(assetName: String = "klang-v1.0.29.apk") = JSONObject().put("tag_name", "v1.0.29").put("draft", false).put("prerelease", false)
+        .put("assets", JSONArray().put(JSONObject().put("name", assetName)
+            .put("browser_download_url", "https://github.com/lynlioss/klang/releases/download/v1.0.29/$assetName")
             .put("digest", "sha256:$digest").put("size", 100)))
 
     @Test fun acceptsOfficialNewerReleaseAndMatchingPackage() {
@@ -20,6 +20,9 @@ class UpdateValidationTest {
         assertEquals("1.0.29", info.version)
         verifyUpdateDownload(info, 100, digest)
         validateUpdateIdentity(installed, updated, info.version)
+
+        val legacy = requireNotNull(parseUpdateRelease(release("klang.apk"), "1.0.28"))
+        assertEquals("1.0.29", legacy.version)
     }
 
     @Test fun ignoresDraftsPrereleasesAndOlderReleases() {

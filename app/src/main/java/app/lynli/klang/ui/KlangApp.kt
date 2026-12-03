@@ -95,7 +95,6 @@ fun KlangApp(state: MusicState, model: MusicViewModel, onPermission: () -> Unit,
     var settings by rememberSaveable { mutableStateOf(false) }
     var plugins by rememberSaveable { mutableStateOf(false) }
     var recommendedPlugins by rememberSaveable { mutableStateOf(false) }
-    var downloadingPodcasts by rememberSaveable { mutableStateOf(false) }
     var downloadingMusic by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(importRequest) {
         if (importRequest > 0) {
@@ -197,9 +196,9 @@ fun KlangApp(state: MusicState, model: MusicViewModel, onPermission: () -> Unit,
                                         { destination = 2 }, ::openCollection, bottomSpace, { downloadingMusic = true })
                                     1 -> SearchScreen(state, model, addMusic, bottomSpace, mainPageVisible && destination == 1,
                                         ::openCollection, podcastSearch, { podcastShow = it }, { expanded = true })
-                                    3 -> PodcastsScreen(state, model, { podcastSettings = true }, onPodcastImport,
-                                        { podcastSearch = true; destination = 1 }, { podcastShow = it }, bottomSpace,
-                                        { downloadingPodcasts = true })
+                                    3 -> PodcastsScreen(state, model, { settings = true }, addMusic,
+                                        { podcastSearch = true; destination = 1 }, { podcastShow = it }, { expanded = true }, bottomSpace,
+                                        { downloadingMusic = true })
                                     else -> LibraryScreen(state, model, { settings = true }, onPermission, addMusic,
                                         ::openCollection, bottomSpace, { downloadingMusic = true })
                                 }
@@ -266,11 +265,11 @@ fun KlangApp(state: MusicState, model: MusicViewModel, onPermission: () -> Unit,
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surfaceContainer) {
                     PlayerContent(state, model, { expanded = false },
                         onGoToArtist = { openTrackCollection(it, artist = true) },
-                        onGoToAlbum = { openTrackCollection(it, artist = false) })
+                        onGoToAlbum = { openTrackCollection(it, artist = false) },
+                        onGoToPodcastShow = { show -> expanded = false; podcastShow = show })
                 }
             }
             AudioDeletionDialog(state, model)
-            if (downloadingPodcasts) DownloadProgressSheet(model.musicImports, podcasts = true) { downloadingPodcasts = false }
             if (downloadingMusic) DownloadProgressSheet(model.musicImports) { downloadingMusic = false }
             if (addingMusic) MusicImportSheet(model.musicImports, onImport,
                 dismiss = { addingMusic = false }, createPlaylist = { creatingImportPlaylist = true },
@@ -681,8 +680,9 @@ internal fun ExpressivePlay(playing: Boolean, click: () -> Unit, size: Dp = 88.d
 
 @Composable
 private fun PlayerContent(state: MusicState, model: MusicViewModel, close: () -> Unit, compact: Boolean = false,
-    onGoToArtist: (Track) -> Unit = {}, onGoToAlbum: (Track) -> Unit = {}) {
-    if (state.current?.isPodcast == true) { PodcastPlayer(state, model, close); return }
+    onGoToArtist: (Track) -> Unit = {}, onGoToAlbum: (Track) -> Unit = {},
+    onGoToPodcastShow: (PodcastShow) -> Unit = {}) {
+    if (state.current?.isPodcast == true) { PodcastPlayer(state, model, close, onGoToPodcastShow); return }
     val appScheme = MaterialTheme.colorScheme
     val base = appScheme.surface
     ContentTheme(state.coverColor, state.current) {
@@ -902,7 +902,7 @@ private fun PlayerContent(state: MusicState, model: MusicViewModel, close: () ->
                             }
                         }
                         Spacer(Modifier.height(spacing))
-                        ExpressiveSeekbar(state, model)
+                        ExpressiveSeekbar(state, model, scrubTooltip = true)
                         Spacer(Modifier.height(spacing))
                         Row(Modifier.widthIn(max = 440.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically) {
@@ -941,7 +941,7 @@ private fun PlayerContent(state: MusicState, model: MusicViewModel, close: () ->
 
 @Composable
 internal fun ExpressiveSeekbar(state: MusicState, model: MusicViewModel, progressOnly: Boolean = false,
-    scrubTooltip: Boolean = false) {
+    scrubTooltip: Boolean = false, showShuffleRepeat: Boolean = true) {
     var dragging by remember(state.current?.id) { mutableStateOf(false) }
     var scrub by remember(state.current?.id) { mutableFloatStateOf(0f) }
     val slider = remember(state.duration) { SliderState(trackRange = 0f..state.duration.coerceAtLeast(1).toFloat()) }
@@ -988,7 +988,8 @@ internal fun ExpressiveSeekbar(state: MusicState, model: MusicViewModel, progres
             })
         // While scrubbing, a pill rides above the bar with the exact position under the finger.
         if (scrubTooltip && dragging && trackWidth > 0 && state.duration > 0) {
-            val pill = 68.dp
+            val label = time(scrub.toLong())
+            val pill = if (label.length > 5) 84.dp else 68.dp
             val pillPx = with(LocalDensity.current) { pill.toPx() }
             val fraction = (scrub / state.duration).coerceIn(0f, 1f)
             val x = (fraction * trackWidth - pillPx / 2f).coerceIn(0f, (trackWidth - pillPx).coerceAtLeast(0f))
@@ -996,7 +997,7 @@ internal fun ExpressiveSeekbar(state: MusicState, model: MusicViewModel, progres
                 contentColor = MaterialTheme.colorScheme.inverseOnSurface,
                 shape = MaterialTheme.shapes.medium, shadowElevation = 6.dp,
                 modifier = Modifier.offset { IntOffset(x.roundToInt(), (-40).dp.roundToPx()) }) {
-                Text(time(scrub.toLong()), Modifier.width(pill).padding(vertical = 6.dp),
+                Text(label, Modifier.widthIn(min = pill).padding(horizontal = 10.dp, vertical = 6.dp),
                     style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                     textAlign = TextAlign.Center, maxLines = 1)
             }
@@ -1008,7 +1009,7 @@ internal fun ExpressiveSeekbar(state: MusicState, model: MusicViewModel, progres
         // Equal side widths keep the controls centered independently of the time labels.
         Text(time(if (dragging) scrub.toLong() else state.position), Modifier.weight(1f), style = timeStyle,
             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-        Row {
+        if (showShuffleRepeat) Row {
             IconToggleButton(state.shuffle, { model.shuffle() }) {
                 Icon(Icons.Rounded.Shuffle, "Shuffle", tint = if (state.shuffle) primary else MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -1025,7 +1026,7 @@ internal fun ExpressiveSeekbar(state: MusicState, model: MusicViewModel, progres
 }
 
 @Composable
-private fun QueuePage(state: MusicState, model: MusicViewModel, back: () -> Unit) {
+internal fun QueuePage(state: MusicState, model: MusicViewModel, back: () -> Unit) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(24.dp)) {
         item { PageTitle("Queue") { UtilityIconButton(back) { Icon(Icons.Rounded.Close, "Close queue") } } }
         items(state.queue.size) { index ->

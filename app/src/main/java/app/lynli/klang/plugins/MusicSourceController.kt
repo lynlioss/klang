@@ -14,6 +14,13 @@ import kotlinx.coroutines.sync.withLock
 
 internal data class SourceDestination(val providerId: String, val entityId: String? = null, val root: String = "home")
 
+internal data class PodcastEpisodePage(
+    val entity: SourceCollection?,
+    val episodes: List<Track>,
+    val total: Int,
+    val nextOffset: Int?,
+)
+
 /** Non-secret link/cache state the source reports for one song. */
 internal data class SourceRecording(val id: String, val title: String, val artist: String, val album: String, val durationMs: Long)
 internal data class SourceTrackStatus(val state: String, val verified: Boolean, val retryAt: Long,
@@ -100,6 +107,11 @@ internal class MusicSourceController(private val context: Context, private val s
                     if ("catalog.home" in spec.capabilities) try {
                         val home = call(manifest.id, "home", JSONObject().put("limit", 100))
                         withContext(Dispatchers.IO) { store.replaceLibrary(manifest, "home", home.getJSONArray("items").objects(), revision) }
+                    } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
+                    if ("catalog.home" in spec.capabilities && "catalog.podcasts" in spec.capabilities) try {
+                        val podcastHome = call(manifest.id, "home", JSONObject().put("limit", 100).put("kind", "podcast"))
+                        withContext(Dispatchers.IO) { store.replaceLibrary(manifest, "podcast_home", podcastHome.getJSONArray("items").objects(), revision) }
+                        reloadLibrary()
                     } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
                 } catch (cancelled: CancellationException) { throw cancelled } catch (e: Exception) {
                     connections += SourceConnection(manifest.id, manifest.name, spec.badge, true, notice = e.message?.take(200))
@@ -261,6 +273,66 @@ internal class MusicSourceController(private val context: Context, private val s
         return page.optJSONArray("items")?.objects().orEmpty().take(3)
             .filter { it.optString("kind") in setOf("track", "episode") && it.optBoolean("available", true) }
             .map { track(collection.providerId, it) }
+    }
+
+    /** Load one paginated slice of podcast episodes (checks offline cache first when cachedOnly=true). */
+    suspend fun podcastPage(id: String, entityId: String, offset: Int, limit: Int = 30, cachedOnly: Boolean = false): PodcastEpisodePage? {
+        val args = JSONObject().put("id", entityId).put("offset", offset).put("limit", limit)
+        val page = if (cachedOnly) cached(id, "lookup", args) ?: return null else call(id, "lookup", args)
+        val entity = page.optJSONObject("entity")?.let { sourceCollection(id, it) }
+        val episodes = page.optJSONArray("items")?.objects().orEmpty()
+            .filter { it.optString("kind") == "episode" && it.optBoolean("available", true) }
+            .map { track(id, it) }
+        val next = if (page.isNull("nextOffset")) null else page.getInt("nextOffset").takeIf { it > offset }
+        return PodcastEpisodePage(entity, episodes, page.optInt("total", episodes.size), next)
+    }
+
+    /** Ask the source plugin to resolve YouTube 16:9 thumbnails for a page of podcast episodes in the background. */
+    suspend fun podcastThumbnails(id: String, episodes: List<Track>): Map<String, String> {
+        if (episodes.isEmpty()) return emptyMap()
+        val plugin = runCatching { provider(id) }.getOrNull() ?: return emptyMap()
+        val spec = plugin.manifest.musicSource ?: return emptyMap()
+        if ("catalog.lookup" !in spec.capabilities) return emptyMap()
+        val items = org.json.JSONArray()
+        val idBySourceId = mutableMapOf<String, String>()
+        episodes.take(40).forEach { ep ->
+            val sid = ep.sourceId ?: return@forEach
+            idBySourceId[sid] = ep.id
+            items.put(JSONObject().put("id", sid).put("title", ep.title).put("album", ep.album)
+                .put("artist", ep.artist).put("durationMs", ep.durationMs))
+        }
+        if (items.length() == 0) return emptyMap()
+        val result = try {
+            MusicSourceClient.call(context, plugin, "lookup", JSONObject().put("thumbnails", true).put("items", items))
+        } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { return emptyMap() }
+        val thumbs = result.optJSONObject("thumbnails") ?: return emptyMap()
+        val mapped = mutableMapOf<String, String>()
+        withContext(Dispatchers.IO) {
+            thumbs.keys().forEach { sourceId ->
+                val url = thumbs.optString(sourceId).takeIf { it.startsWith("https://") } ?: return@forEach
+                val trackId = idBySourceId[sourceId] ?: return@forEach
+                store.updateArtwork(trackId, url)
+                mapped[trackId] = url
+            }
+        }
+        return mapped
+    }
+
+    suspend fun refreshPodcastHome() {
+        for (plugin in entries()) {
+            val manifest = plugin.manifest
+            val spec = manifest.musicSource ?: continue
+            if ("catalog.home" !in spec.capabilities || "catalog.podcasts" !in spec.capabilities) continue
+            try {
+                val acc = account(plugin)
+                val connected = acc.optBoolean("connected", acc.optBoolean("spotify", true))
+                if (!connected) continue
+                val revision = acc.optString("revision", "public")
+                val podcastHome = call(manifest.id, "home", JSONObject().put("limit", 100).put("kind", "podcast"))
+                withContext(Dispatchers.IO) { store.replaceLibrary(manifest, "podcast_home", podcastHome.getJSONArray("items").objects(), revision) }
+                reloadLibrary()
+            } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
+        }
     }
 
     suspend fun collection(id: String, entityId: String): List<Track> {

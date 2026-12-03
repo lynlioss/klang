@@ -43,7 +43,6 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun MiniPlayer(state: MusicState, model: MusicViewModel, expand: () -> Unit) {
     val track = state.current ?: return
-    if (track.isPodcast) { PodcastMiniPlayer(state, model, expand); return }
     val latestState by rememberUpdatedState(state)
     val scope = rememberCoroutineScope()
     val settleOffset = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
@@ -183,9 +182,11 @@ internal fun MiniPlayer(state: MusicState, model: MusicViewModel, expand: () -> 
                 enter togetherWith exit
             }, label = "Mini player track") { id ->
                 val shown = state.tracks.find { it.id == id }
+                    ?: state.podcasts.find { it.id == id }
                     ?: state.hiddenTracks.find { it.id == id }
                     ?: track
-                MiniPlayerCard(shown, state, model, expand, paused, colors)
+                if (shown.isPodcast) PodcastMiniPlayerCard(shown, state, model, expand, paused, colors)
+                else MiniPlayerCard(shown, state, model, expand, paused, colors)
             }
         }
     }
@@ -229,23 +230,48 @@ private fun MiniPlayerCard(track: Track, state: MusicState, model: MusicViewMode
 }
 
 @Composable
-private fun PodcastMiniPlayer(state: MusicState, model: MusicViewModel, expand: () -> Unit) {
-    val track = state.current ?: return
-    Surface(onClick = expand, shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.secondaryContainer) {
+private fun PodcastMiniPlayerCard(track: Track, state: MusicState, model: MusicViewModel, expand: () -> Unit,
+    paused: Boolean, colors: ColorScheme) {
+    Surface(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).semantics {
+            customActions = buildList {
+                if (state.hasPreviousTrack) add(CustomAccessibilityAction("Previous episode") { model.skipTrack(track.id, forward = false) })
+                if (state.hasNextTrack) add(CustomAccessibilityAction("Next episode") { model.skipTrack(track.id, forward = true) })
+                if (paused) add(CustomAccessibilityAction("Dismiss player") { model.dismissPlayer(track.id) })
+            }
+        }.clickable(onClickLabel = "Open podcast player", onClick = expand),
+        color = colors.primaryContainer,
+        shape = RoundedCornerShape(24.dp),
+        shadowElevation = 4.dp,
+    ) {
         Column {
             Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Artwork(track, Modifier.size(48.dp).clip(MaterialTheme.shapes.medium))
+                Artwork(track, Modifier.size(48.dp).clip(RoundedCornerShape(16.dp)))
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                    Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                    Text("${time(state.position)} / ${time(state.duration)}", style = MaterialTheme.typography.bodySmall)
+                    Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleMedium, color = colors.onPrimaryContainer)
+                    Text(
+                        if (state.duration > 0) "${time(state.position)} / ${time(state.duration)}" else track.album.ifBlank { track.artist },
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall, color = colors.onPrimaryContainer.copy(alpha = 0.8f),
+                    )
                 }
                 IconButton({ model.skipPodcast(-15_000) }) {
-                    Icon(androidx.compose.ui.graphics.vector.ImageVector.vectorResource(app.lynli.klang.R.drawable.replay_15), "Back 15 seconds")
+                    Icon(androidx.compose.ui.graphics.vector.ImageVector.vectorResource(app.lynli.klang.R.drawable.replay_15),
+                        "Back 15 seconds", tint = colors.onPrimaryContainer)
                 }
-                FilledIconButton(model::togglePlay) {
-                    Icon(if (state.playWhenReady) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (state.playWhenReady) "Pause" else "Play")
+                IconButton(model::togglePlay) {
+                    if (state.buffering && state.playWhenReady) PlaybackLoadingIndicator(colors.onPrimaryContainer)
+                    else Icon(if (state.playWhenReady) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        if (state.playWhenReady) "Pause" else "Play", tint = colors.onPrimaryContainer)
                 }
             }
+            LinearProgressIndicator(
+                progress = { if (state.duration > 0) (state.position.toFloat() / state.duration).coerceIn(0f, 1f) else 0f },
+                modifier = Modifier.fillMaxWidth().height(2.dp),
+                color = colors.primary,
+                trackColor = Color.Transparent,
+            )
         }
     }
 }
