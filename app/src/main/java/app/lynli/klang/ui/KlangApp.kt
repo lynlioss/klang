@@ -214,9 +214,12 @@ fun KlangApp(state: MusicState, model: MusicViewModel, onPermission: () -> Unit,
                     }
                 }
             }
-            if (!wide) Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
-                .imePadding().onSizeChanged { dockHeightPx = it.height }
-                .widthIn(max = 520.dp).padding(horizontal = 16.dp, vertical = 8.dp)) {
+            if (!wide) Column(
+                Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                    .imePadding().onSizeChanged { dockHeightPx = it.height }
+                    .widthIn(max = 520.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 AnimatedVisibility(state.current != null, enter = expandVertically(spring(0.8f, 380f)) + fadeIn(Effects),
                     exit = shrinkVertically(spring(0.8f, 380f)) + fadeOut(Effects)) {
                     Column { MiniPlayer(state, model) { expanded = true }; Spacer(Modifier.height(8.dp)) }
@@ -773,8 +776,7 @@ private fun PlayerContent(state: MusicState, model: MusicViewModel, close: () ->
                                             onClick = { overflow = false; onGoToAlbum(track) },
                                             leadingIcon = { Icon(ImageVector.vectorResource(R.drawable.album), null) })
                                         DropdownMenuItem(
-                                            text = { Text(if (state.sleepEndsAt > System.currentTimeMillis())
-                                                "Sleep timer · ${remainingText(state.sleepRemaining)}" else "Sleep timer") },
+                                            text = { Text(sleepTimerMenuLabel(state)) },
                                             onClick = { overflow = false; sleepSheet = true },
                                             leadingIcon = { Icon(ImageVector.vectorResource(R.drawable.timer), null) })
                                     }

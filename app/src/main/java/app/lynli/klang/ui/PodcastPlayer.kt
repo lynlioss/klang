@@ -90,11 +90,17 @@ internal fun PodcastPlayer(
     val availableQualities = qualityEntry?.second.orEmpty()
     val activeQualityId = state.podcastVideoQuality
 
-    // Never show an empty black video box while loading or for audio-only episodes.
-    // Media3 populates currentTracks with TRACK_TYPE_VIDEO as soon as the media headers are ready
-    // (before any Surface is attached), so showing the single visible TextureView once ready
-    // avoids both empty loading boxes and surface-attachment deadlocks.
-    val showVideo = state.mediaReady && state.videoAvailable && activeQualityId != "audio"
+    // Remember once this episode has active video so seeking/buffering keeps the frozen video frame
+    // on screen (just like YouTube) instead of snapping back to square artwork.
+    var videoSessionActive by remember(episode.id) { mutableStateOf(false) }
+    LaunchedEffect(episode.id, activeQualityId, state.mediaReady, state.videoAvailable, state.videoSizeAvailable) {
+        if (activeQualityId == "audio") {
+            videoSessionActive = false
+        } else if (state.videoAvailable && (state.mediaReady || state.videoSizeAvailable)) {
+            videoSessionActive = true
+        }
+    }
+    val showVideo = activeQualityId != "audio" && (videoSessionActive || (state.mediaReady && state.videoAvailable))
 
     var videoBounds by remember { mutableStateOf<android.graphics.Rect?>(null) }
     var fullscreen by rememberSaveable { mutableStateOf(false) }
@@ -261,10 +267,14 @@ internal fun PodcastPlayer(
                 Modifier.fillMaxSize().then(backgroundModifier).statusBarsPadding().navigationBarsPadding(),
             ) {
                 val short = maxHeight < 650.dp
+                val spacing = if (short) 10.dp else 16.dp
                 val artLimit = minOf(maxWidth - 64.dp, 360.dp)
+                val episodeSubtitle = remember(episode, state.queue, state.queueIndex) {
+                    podcastEpisodeSubtitle(episode, state.queue, state.queueIndex)
+                }
 
                 Column(
-                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                    Modifier.fillMaxSize(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     // Header: matches normal music Now Playing exactly (plain chevron down + centered show title + full 3-dot menu).
@@ -356,13 +366,7 @@ internal fun PodcastPlayer(
                                     },
                                 )
                                 DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            if (state.sleepEndsAt > System.currentTimeMillis())
-                                                "Sleep timer · ${remainingText(state.sleepRemaining)}"
-                                            else "Sleep timer",
-                                        )
-                                    },
+                                    text = { Text(sleepTimerMenuLabel(state)) },
                                     leadingIcon = { Icon(ImageVector.vectorResource(R.drawable.timer), null) },
                                     onClick = { overflow = false; timer = true },
                                 )
@@ -370,99 +374,116 @@ internal fun PodcastPlayer(
                         }
                     }
 
-                    // Media area: real YouTube Ambient Mode glow around the video when video is active,
-                    // or rounded artwork card while loading / audio-only.
-                    if (showVideo) {
-                        Box(
-                            Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (cinemaMode && (currentAmbient != null || previousAmbient != null)) {
-                                AmbientVideoGlow(
-                                    previous = previousAmbient,
-                                    current = currentAmbient,
-                                    progress = ambientFade.value,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .aspectRatio(16f / 11.5f),
-                                )
-                            }
+                    // Flexible media area: always occupies the space between header and bottom controls
+                    // so the controls remain anchored at the exact same position for both video and audio.
+                    BoxWithConstraints(
+                        Modifier.weight(1f).fillMaxWidth().padding(vertical = spacing),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (showVideo) {
                             Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp)
-                                    .aspectRatio(16f / 9f)
-                                    .clip(RoundedCornerShape(24.dp))
-                                    .background(Color.Black)
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                    ) { inlineFullscreenVisible = !inlineFullscreenVisible },
+                                Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                PodcastVideoSurface(
-                                    model = model,
-                                    playing = state.playing,
-                                    onViewChanged = { videoView = it },
-                                    onBoundsChanged = { videoBounds = it },
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                                // Inline non-fullscreen player shows ONLY a clean M3 Expressive fullscreen button.
-                                androidx.compose.animation.AnimatedVisibility(
-                                    visible = inlineFullscreenVisible,
-                                    enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()),
-                                    exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
-                                    modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp),
+                                if (cinemaMode && (currentAmbient != null || previousAmbient != null)) {
+                                    AmbientVideoGlow(
+                                        previous = previousAmbient,
+                                        current = currentAmbient,
+                                        progress = ambientFade.value,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(16f / 14.5f),
+                                    )
+                                }
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp)
+                                        .aspectRatio(16f / 9f)
+                                        .clip(RoundedCornerShape(24.dp))
+                                        .background(Color.Black)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                        ) { inlineFullscreenVisible = !inlineFullscreenVisible },
                                 ) {
-                                    FilledTonalIconButton(
-                                        onClick = { fullscreen = true },
-                                        shape = CircleShape,
-                                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                            containerColor = Color.Black.copy(alpha = 0.56f),
-                                            contentColor = Color.White,
-                                        ),
+                                    PodcastVideoSurface(
+                                        model = model,
+                                        playing = state.playing,
+                                        onViewChanged = { videoView = it },
+                                        onBoundsChanged = { videoBounds = it },
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                    // Subtle loading spinner over the frozen video frame while buffering/seeking.
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visible = state.buffering && state.playWhenReady,
+                                        enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()),
+                                        exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
+                                        modifier = Modifier.align(Alignment.Center),
                                     ) {
-                                        Icon(ImageVector.vectorResource(R.drawable.fullscreen), "Fullscreen")
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = Color.Black.copy(alpha = 0.48f),
+                                        ) {
+                                            Box(Modifier.padding(10.dp), contentAlignment = Alignment.Center) {
+                                                LoadingIndicator(Modifier.size(36.dp), color = Color.White)
+                                            }
+                                        }
+                                    }
+                                    // Inline non-fullscreen player shows ONLY a clean M3 Expressive fullscreen button.
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visible = inlineFullscreenVisible,
+                                        enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()),
+                                        exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
+                                        modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp),
+                                    ) {
+                                        FilledTonalIconButton(
+                                            onClick = { fullscreen = true },
+                                            shape = CircleShape,
+                                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                                containerColor = Color.Black.copy(alpha = 0.56f),
+                                                contentColor = Color.White,
+                                            ),
+                                        ) {
+                                            Icon(ImageVector.vectorResource(R.drawable.fullscreen), "Fullscreen")
+                                        }
                                     }
                                 }
                             }
-                        }
-                    } else {
-                        Box(
-                            Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = if (short) 12.dp else 24.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
+                        } else {
+                            val size = minOf(maxHeight, artLimit).coerceAtLeast(1.dp)
                             Artwork(
                                 episode,
-                                Modifier.size(artLimit).clip(RoundedCornerShape(32.dp)),
+                                Modifier.size(size).clip(RoundedCornerShape(32.dp)),
                                 "${episode.title} artwork",
                                 large = true,
                             )
                         }
                     }
 
-                    // Episode details + M3 Expressive controls
+                    // Bottom-anchored episode details + M3 Expressive controls (fixed vertical position).
                     Column(
-                        Modifier.widthIn(max = 600.dp).fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
+                        Modifier.widthIn(max = 600.dp).fillMaxWidth().padding(horizontal = 24.dp),
                     ) {
                         Text(
                             episode.title,
                             style = if (short) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
-                            maxLines = 2,
+                            maxLines = if (short) 1 else 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (episode.artist.isNotBlank()) {
+                        if (episodeSubtitle.isNotBlank()) {
                             Text(
-                                episode.artist,
+                                episodeSubtitle,
                                 Modifier.padding(top = 4.dp),
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleSmall,
                                 color = colors.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
 
-                        Spacer(Modifier.height(if (short) 12.dp else 20.dp))
+                        Spacer(Modifier.height(spacing))
 
                         // Compact M3 Expressive action pill bar above seekbar & transport (matching normal Now Playing).
                         Surface(
@@ -506,7 +527,7 @@ internal fun PodcastPlayer(
                                     Icon(
                                         ImageVector.vectorResource(R.drawable.timer),
                                         "Sleep timer",
-                                        tint = if (state.sleepEndsAt > System.currentTimeMillis()) colors.primary else colors.onSurface,
+                                        tint = if (state.sleepActive) colors.primary else colors.onSurface,
                                     )
                                 }
                                 IconButton({ showDevices = true }) {
@@ -515,13 +536,15 @@ internal fun PodcastPlayer(
                             }
                         }
 
-                        Spacer(Modifier.height(if (short) 12.dp else 20.dp))
+                        Spacer(Modifier.height(spacing))
 
                         // Seekbar with scrubbing tooltip, without shuffle and repeat!
                         ExpressiveSeekbar(state, model, scrubTooltip = true, showShuffleRepeat = false)
 
+                        Spacer(Modifier.height(spacing))
+
                         Row(
-                            Modifier.fillMaxWidth().padding(top = if (short) 12.dp else 20.dp, bottom = 20.dp),
+                            Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -534,6 +557,7 @@ internal fun PodcastPlayer(
                             )
                             PodcastSkipButton(true) { model.skipPodcast(30_000) }
                         }
+                        Spacer(Modifier.height(if (short) 8.dp else 24.dp))
                     }
                 }
             }
@@ -556,9 +580,9 @@ internal fun PodcastPlayer(
 }
 
 /**
- * Hardware-accelerated multi-color YouTube Ambient Mode glow behind the playing video.
- * Renders the live video frame scaled slightly larger with unbounded GPU blur + soft radial/vertical
- * alpha falloff so each edge of the video radiates its actual live color onto the dark background.
+ * Hardware-accelerated multi-color Cinema Mode glow behind the playing video.
+ * Scales the live video frame wide with boosted saturation and a generous unbounded GPU blur so
+ * vibrant edge colors radiate far across the dark surface without hard borders.
  */
 @Composable
 private fun AmbientVideoGlow(
@@ -567,26 +591,39 @@ private fun AmbientVideoGlow(
     progress: Float,
     modifier: Modifier = Modifier,
 ) {
-    val saturation = remember {
-        ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.45f) })
+    val vibrantFilter = remember {
+        val sat = ColorMatrix().apply { setToSaturation(1.95f) }
+        val boost = ColorMatrix(
+            floatArrayOf(
+                1.18f, 0f, 0f, 0f, 10f,
+                0f, 1.18f, 0f, 0f, 10f,
+                0f, 0f, 1.18f, 0f, 10f,
+                0f, 0f, 0f, 1f, 0f,
+            ),
+        )
+        sat.timesAssign(boost)
+        ColorFilter.colorMatrix(sat)
     }
     Box(
         modifier
+            .graphicsLayer {
+                scaleX = 1.24f
+                scaleY = 1.38f
+            }
+            .blur(84.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .drawWithContent {
                 drawContent()
-                // Feather all edges softly to transparent so the glow never clips to a hard rectangle.
                 drawRect(
                     brush = Brush.verticalGradient(
                         0.0f to Color.Transparent,
-                        0.22f to Color.Black,
-                        0.78f to Color.Black,
+                        0.12f to Color.Black,
+                        0.88f to Color.Black,
                         1.0f to Color.Transparent,
                     ),
                     blendMode = BlendMode.DstIn,
                 )
-            }
-            .blur(54.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded),
+            },
     ) {
         Canvas(Modifier.fillMaxSize()) {
             val dstSize = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1))
@@ -595,8 +632,8 @@ private fun AmbientVideoGlow(
                     image = previous.asImageBitmap(),
                     dstOffset = IntOffset.Zero,
                     dstSize = dstSize,
-                    alpha = (1f - progress) * 0.65f,
-                    colorFilter = saturation,
+                    alpha = (1f - progress) * 0.90f,
+                    colorFilter = vibrantFilter,
                 )
             }
             if (current != null && !current.isRecycled) {
@@ -604,12 +641,63 @@ private fun AmbientVideoGlow(
                     image = current.asImageBitmap(),
                     dstOffset = IntOffset.Zero,
                     dstSize = dstSize,
-                    alpha = progress * 0.65f,
-                    colorFilter = saturation,
+                    alpha = progress * 0.90f,
+                    colorFilter = vibrantFilter,
                 )
             }
         }
     }
+}
+
+internal fun podcastEpisodeSubtitle(episode: Track, queue: List<Track> = emptyList(), queueIndex: Int = 0): String =
+    formatPodcastEpisodeSubtitle(
+        seasonNumber = episode.seasonNumber,
+        episodeNumber = episode.episodeNumber,
+        releaseDate = episode.releaseDate,
+        album = episode.album,
+        artist = episode.artist,
+        queueSize = queue.size,
+        queueIndex = queueIndex,
+    )
+
+internal fun formatPodcastEpisodeSubtitle(
+    seasonNumber: Int = 0,
+    episodeNumber: Int = 0,
+    releaseDate: String = "",
+    album: String = "",
+    artist: String = "",
+    queueSize: Int = 0,
+    queueIndex: Int = 0,
+): String {
+    val parts = mutableListOf<String>()
+    when {
+        seasonNumber > 0 && episodeNumber > 0 -> parts += "S$seasonNumber · Episode $episodeNumber"
+        episodeNumber > 0 -> parts += "Episode $episodeNumber"
+        seasonNumber > 0 -> parts += "Season $seasonNumber"
+    }
+    formatEpisodeReleaseDate(releaseDate)?.let { parts += it }
+    if (parts.isEmpty() && queueSize > 1 && queueIndex in 0 until queueSize) {
+        parts += "Episode ${queueIndex + 1} of $queueSize"
+    }
+    val show = album.takeIf { it.isNotBlank() && !it.equals("Unknown album", ignoreCase = true) }
+    val publisher = artist.takeIf { it.isNotBlank() && !it.equals("Unknown artist", ignoreCase = true) }
+    when {
+        show != null -> parts += show
+        publisher != null -> parts += publisher
+    }
+    return parts.distinct().joinToString(" · ")
+}
+
+internal fun formatEpisodeReleaseDate(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isBlank()) return null
+    val match = Regex("""^(\d{4})-(\d{2})-(\d{2})""").find(trimmed) ?: return trimmed
+    val year = match.groupValues[1]
+    val month = match.groupValues[2].toIntOrNull() ?: return trimmed
+    val day = match.groupValues[3].toIntOrNull() ?: return trimmed
+    val monthName = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+        .getOrNull(month - 1) ?: return trimmed
+    return "$monthName $day, $year"
 }
 
 @Composable
@@ -725,9 +813,10 @@ private fun FullscreenVideoOverlay(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (episode.album.isNotBlank()) {
+                val fullSubtitle = podcastEpisodeSubtitle(episode, state.queue, state.queueIndex)
+                if (fullSubtitle.isNotBlank()) {
                     Text(
-                        episode.album,
+                        fullSubtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White.copy(alpha = 0.78f),
                         maxLines = 1,

@@ -93,6 +93,8 @@ data class MusicState(
     val sourceConnections: List<SourceConnection> = emptyList(), val sourceSyncing: Boolean = false,
     val coverColor: Boolean = true, val dynamicColor: Boolean = false, val theme: String = "system", val sleepMinutes: Int = 0,
     val appIcon: AppIcon = AppIcon.Light,
+    val sleepMode: app.lynli.klang.playback.SleepTimerMode = app.lynli.klang.playback.SleepTimerMode.OFF,
+    val sleepTotalMs: Long = 0,
     val sleepEndsAt: Long = 0, val sleepRemaining: Long = 0,
     val hiddenIds: Set<String> = emptySet(), val hiddenTracks: List<Track> = emptyList(),
     val onboardingComplete: Boolean = false, val recommendedPluginsSeen: Boolean = true, val notificationPermission: Boolean = false,
@@ -102,6 +104,7 @@ data class MusicState(
     val update: UpdateInfo? = null, val updateDismissed: Boolean = false, val updating: Boolean = false,
     val downloadProgress: Float = 0f,
 ) {
+    val sleepActive: Boolean get() = sleepMode != app.lynli.klang.playback.SleepTimerMode.OFF
     fun isPlayingFrom(sourceId: String): Boolean = canResumeCollection(playbackSource, sourceId, current != null)
 }
 
@@ -195,7 +198,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val favoriteJobs = mutableMapOf<String, Job>()
     private val favoriteOverrides = mutableMapOf<String, Boolean>()
     private val favoriteAccounts = mutableMapOf<String, Pair<String, String?>>()
-    private var sleepJob: Job? = null
     private val future = MediaController.Builder(application,
         SessionToken(application, ComponentName(application, PlaybackService::class.java))).buildAsync()
     private val listener = object : Player.Listener {
@@ -305,7 +307,25 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            while (true) { syncPlayer(); tickSleep(); delay(500) }
+            app.lynli.klang.playback.SleepTimerController.state.collect { timer ->
+                mutableState.update {
+                    it.copy(
+                        sleepMode = timer.mode,
+                        sleepMinutes = timer.durationMinutes,
+                        sleepTotalMs = timer.totalMs,
+                        sleepEndsAt = timer.endsAtWallMs,
+                        sleepRemaining = timer.remainingMs,
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            app.lynli.klang.playback.SleepTimerController.finishedEvents.collect { notice ->
+                message(notice)
+            }
+        }
+        viewModelScope.launch {
+            while (true) { syncPlayer(); delay(500) }
         }
     }
     private suspend fun applySourceLibrary(library: SourceLibrary) {
@@ -982,27 +1002,22 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         mutableState.update { it.copy(appIcon = icon) }
     }
     fun sleep(minutes: Int) {
-        sleepJob?.cancel()
         val duration = minutes.coerceIn(0, 600)
-        val endsAt = if (duration > 0) System.currentTimeMillis() + duration * 60_000L else 0
-        mutableState.update { it.copy(sleepMinutes = duration, sleepEndsAt = endsAt,
-            sleepRemaining = if (endsAt > 0) duration * 60_000L else 0) }
+        app.lynli.klang.playback.SleepTimerController.setDuration(duration)
         analytics.capture(event = "sleep_timer_set", properties = mapOf(
             "duration_minutes" to duration,
             "is_active" to (duration > 0),
         ))
-        if (duration > 0) sleepJob = viewModelScope.launch {
-            delay(duration * 60_000L)
-            controller?.pause()
-            mutableState.update { it.copy(sleepMinutes = 0, sleepEndsAt = 0, sleepRemaining = 0) }
-            message("Sleep timer finished")
-        }
     }
-    private fun tickSleep() {
-        val endsAt = mutableState.value.sleepEndsAt
-        if (endsAt <= 0) return
-        val remaining = (endsAt - System.currentTimeMillis()).coerceAtLeast(0)
-        mutableState.update { if (it.sleepRemaining == remaining) it else it.copy(sleepRemaining = remaining) }
+    fun sleepEndOfTrack() {
+        app.lynli.klang.playback.SleepTimerController.setEndOfTrack()
+        analytics.capture(event = "sleep_timer_set", properties = mapOf(
+            "duration_minutes" to -1,
+            "is_active" to true,
+        ))
+    }
+    fun extendSleep(deltaMinutes: Int) {
+        app.lynli.klang.playback.SleepTimerController.extend(deltaMinutes)
     }
     private fun track(item: MediaItem): Track {
         val state = mutableState.value

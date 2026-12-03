@@ -1,34 +1,35 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class,
-    androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+@file:OptIn(
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+    androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class,
+)
 package app.lynli.klang.ui
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.geometry.center
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -36,149 +37,344 @@ import androidx.compose.ui.unit.dp
 import app.lynli.klang.MusicState
 import app.lynli.klang.MusicViewModel
 import app.lynli.klang.R
-import kotlin.math.PI
-import kotlin.math.atan2
-import kotlin.math.cos
+import app.lynli.klang.playback.SleepTimerMode
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
+private const val MinSleepMinutes = 5
 private const val MaxSleepMinutes = 180
+private val SleepPresets = listOf(5, 10, 15, 30, 45, 60, 90, 120)
 
 /**
- * A radial timer instead of a row of preset buttons: drag anywhere around the ring to dial in any
- * length, with quick presets and fine steps as shortcuts.
+ * Native Material 3 Expressive sleep timer sheet backed by [app.lynli.klang.playback.SleepTimerController]
+ * and [app.lynli.klang.playback.PlaybackService].
  */
 @Composable
 internal fun SleepTimerSheet(state: MusicState, model: MusicViewModel, dismiss: () -> Unit) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val active = state.sleepEndsAt > System.currentTimeMillis()
-    var minutes by remember(state.sleepEndsAt) {
-        val initial = if (active) ((state.sleepRemaining + 59_999) / 60_000).toInt().coerceIn(1, MaxSleepMinutes) else 30
+    val colors = MaterialTheme.colorScheme
+    val active = state.sleepActive
+    val isPodcast = state.current?.isPodcast == true
+    val endOfItemLabel = if (isPodcast) "End of current episode" else "End of current track"
+
+    var endOfTrackSelected by remember(state.sleepMode) {
+        mutableStateOf(state.sleepMode == SleepTimerMode.END_OF_TRACK)
+    }
+    var selectedMinutes by remember(state.sleepMode, state.sleepMinutes) {
+        val initial = when {
+            state.sleepMode == SleepTimerMode.DURATION && state.sleepRemaining > 0L ->
+                ((state.sleepRemaining + 59_999L) / 60_000L).toInt().coerceIn(MinSleepMinutes, MaxSleepMinutes)
+            state.sleepMinutes > 0 -> state.sleepMinutes.coerceIn(MinSleepMinutes, MaxSleepMinutes)
+            else -> 30
+        }
         mutableIntStateOf(initial)
     }
-    val primary = MaterialTheme.colorScheme.primary
-    ModalBottomSheet(onDismissRequest = dismiss, sheetState = sheet,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+
+    ModalBottomSheet(
+        onDismissRequest = dismiss,
+        sheetState = sheet,
+        containerColor = colors.surfaceContainerLow,
         shape = KlangSheetShape,
-        dragHandle = { BottomSheetDefaults.DragHandle(modifier = Modifier.padding(top = 10.dp)) }) {
-        Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally) {
+        dragHandle = { BottomSheetDefaults.DragHandle(modifier = Modifier.padding(top = 10.dp)) },
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 24.dp, end = 24.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            // Header
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f)) {
-                    Text("Sleep timer", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text(if (active) "Playback fades out after the timer ends." else "Playback pauses when the timer ends.",
-                        Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Sleep timer", style = MaterialTheme.typography.headlineSmallEmphasized)
+                    Text(
+                        if (active) "Audio gently fades out and pauses when time is up."
+                        else "Automatically fade out and pause playback.",
+                        Modifier.padding(top = 4.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurfaceVariant,
+                    )
                 }
-                IconButton(dismiss) { Icon(Icons.Rounded.Close, "Close sleep timer") }
-            }
-            Spacer(Modifier.height(12.dp))
-            SleepDial(minutes, active) { minutes = it }
-            Spacer(Modifier.height(4.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                FilledTonalButton({ minutes = (minutes - 5).coerceIn(0, MaxSleepMinutes) },
-                    shape = RoundedCornerShape(18.dp)) { Text("− 5 min") }
-                FilledTonalButton({ minutes = (minutes + 5).coerceIn(0, MaxSleepMinutes) },
-                    shape = RoundedCornerShape(18.dp)) { Text("+ 5 min") }
-            }
-            Spacer(Modifier.height(16.dp))
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(15, 30, 45, 60, 90).forEach { preset ->
-                    FilterChip(minutes == preset, { minutes = preset }, label = { Text(if (preset >= 60) "${preset / 60} h" else "$preset m") },
-                        shapes = klangFilterChipShapes())
+                IconButton(onClick = dismiss, shapes = IconButtonDefaults.shapes()) {
+                    Icon(Icons.Rounded.Close, "Close sleep timer")
                 }
             }
-            if (active) {
-                Spacer(Modifier.height(16.dp))
-                Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer) {
-                    Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(ImageVector.vectorResource(R.drawable.timer), null, Modifier.size(20.dp), tint = primary)
-                        Spacer(Modifier.width(10.dp))
-                        Text("Ends in ${remainingText(state.sleepRemaining)}", style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Medium)
+
+            // Live active timer hero card
+            AnimatedVisibility(
+                visible = active,
+                enter = expandVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) +
+                    fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()),
+                exit = shrinkVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) +
+                    fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = colors.primaryContainer,
+                    contentColor = colors.onPrimaryContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.onPrimaryContainer.copy(alpha = 0.14f),
+                                contentColor = colors.onPrimaryContainer,
+                                modifier = Modifier.size(44.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(ImageVector.vectorResource(R.drawable.timer), null, Modifier.size(22.dp))
+                                }
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    if (state.sleepMode == SleepTimerMode.END_OF_TRACK) "Active" else "Time remaining",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.onPrimaryContainer.copy(alpha = 0.78f),
+                                )
+                                Text(
+                                    if (state.sleepMode == SleepTimerMode.END_OF_TRACK) endOfItemLabel
+                                    else remainingText(state.sleepRemaining),
+                                    style = if (state.sleepMode == SleepTimerMode.END_OF_TRACK)
+                                        MaterialTheme.typography.titleLargeEmphasized
+                                    else MaterialTheme.typography.headlineMediumEmphasized.copy(fontFeatureSettings = "tnum"),
+                                    color = colors.onPrimaryContainer,
+                                )
+                            }
+                        }
+
+                        if (state.sleepMode == SleepTimerMode.DURATION && state.sleepTotalMs > 0L) {
+                            LinearWavyProgressIndicator(
+                                progress = { (state.sleepRemaining.toFloat() / state.sleepTotalMs.toFloat()).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = colors.onPrimaryContainer,
+                                trackColor = colors.onPrimaryContainer.copy(alpha = 0.2f),
+                            )
+                        }
+
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (state.sleepMode == SleepTimerMode.DURATION) {
+                                FilledTonalButton(
+                                    onClick = { model.extendSleep(5) },
+                                    modifier = Modifier.weight(1f),
+                                    shapes = ButtonDefaults.shapes(),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = colors.onPrimaryContainer.copy(alpha = 0.14f),
+                                        contentColor = colors.onPrimaryContainer,
+                                    ),
+                                ) {
+                                    Icon(Icons.Rounded.Add, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("5 min")
+                                }
+                                FilledTonalButton(
+                                    onClick = { model.extendSleep(15) },
+                                    modifier = Modifier.weight(1f),
+                                    shapes = ButtonDefaults.shapes(),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = colors.onPrimaryContainer.copy(alpha = 0.14f),
+                                        contentColor = colors.onPrimaryContainer,
+                                    ),
+                                ) {
+                                    Icon(Icons.Rounded.Add, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("15 min")
+                                }
+                            }
+                            Button(
+                                onClick = { model.sleep(0); dismiss() },
+                                modifier = if (state.sleepMode == SleepTimerMode.DURATION) Modifier.weight(1f) else Modifier.fillMaxWidth(),
+                                shapes = ButtonDefaults.shapes(),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.onPrimaryContainer,
+                                    contentColor = colors.primaryContainer,
+                                ),
+                            ) {
+                                Text("Turn off")
+                            }
+                        }
                     }
                 }
             }
-            Spacer(Modifier.height(20.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (active) TextButton({ model.sleep(0); dismiss() }, Modifier.height(56.dp)) { Text("End timer") }
-                Button({ model.sleep(minutes); dismiss() }, Modifier.weight(1f).height(56.dp),
-                    enabled = minutes > 0, shape = MaterialTheme.shapes.medium) {
-                    Icon(ImageVector.vectorResource(R.drawable.timer), null, Modifier.size(20.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Text(if (active) "Update timer" else "Start timer")
+
+            // Quick duration presets
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Duration",
+                    Modifier.padding(start = 4.dp),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.primary,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SleepPresets.forEach { preset ->
+                        val selected = !endOfTrackSelected && selectedMinutes == preset
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                endOfTrackSelected = false
+                                selectedMinutes = preset
+                            },
+                            leadingIcon = if (selected) {
+                                { Icon(Icons.Rounded.Check, null, Modifier.size(FilterChipDefaults.IconSize)) }
+                            } else null,
+                            label = { Text(formatSleepPreset(preset), style = MaterialTheme.typography.labelLarge) },
+                            shapes = klangFilterChipShapes(),
+                        )
+                    }
                 }
+            }
+
+            // Fine-grained custom duration slider card
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = colors.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Custom length", style = MaterialTheme.typography.titleSmallEmphasized)
+                        val fastFade = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+                        AnimatedContent(
+                            targetState = selectedMinutes,
+                            transitionSpec = { fadeIn(fastFade) togetherWith fadeOut(fastFade) },
+                            label = "Custom sleep minutes",
+                        ) { value ->
+                            Surface(
+                                shape = CircleShape,
+                                color = if (!endOfTrackSelected) colors.secondaryContainer else colors.surfaceContainerHighest,
+                                contentColor = if (!endOfTrackSelected) colors.onSecondaryContainer else colors.onSurfaceVariant,
+                            ) {
+                                Text(
+                                    formatSleepPreset(value),
+                                    Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                    val durationSlider = remember {
+                        SliderState(trackRange = MinSleepMinutes.toFloat()..MaxSleepMinutes.toFloat())
+                    }
+                    durationSlider.value = selectedMinutes.toFloat()
+                    Slider(
+                        state = durationSlider,
+                        onValueChange = { raw ->
+                            endOfTrackSelected = false
+                            selectedMinutes = ((raw / 5f).roundToInt() * 5).coerceIn(MinSleepMinutes, MaxSleepMinutes)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = "Sleep timer duration in minutes" },
+                    )
+                }
+            }
+
+            // End of current episode / track option
+            val endContainer = if (endOfTrackSelected) colors.secondaryContainer else colors.surfaceContainerHigh
+            val endContent = if (endOfTrackSelected) colors.onSecondaryContainer else colors.onSurface
+            SegmentedListItem(
+                shapes = ListItemDefaults.segmentedShapes(0, 1),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .selectable(
+                        selected = endOfTrackSelected,
+                        role = Role.RadioButton,
+                        onClick = { endOfTrackSelected = true },
+                    ),
+                leadingContent = {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (endOfTrackSelected) colors.onSecondaryContainer.copy(alpha = 0.14f) else colors.surfaceContainerHighest,
+                        contentColor = endContent,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.SkipNext, null, Modifier.size(20.dp))
+                        }
+                    }
+                },
+                supportingContent = {
+                    Text(
+                        if (isPodcast) "Pause when this episode finishes" else "Pause when this song finishes",
+                        color = endContent.copy(alpha = 0.78f),
+                    )
+                },
+                trailingContent = {
+                    RadioButton(
+                        selected = endOfTrackSelected,
+                        onClick = null,
+                        colors = RadioButtonDefaults.colors(
+                            selectedColor = endContent,
+                            unselectedColor = colors.onSurfaceVariant,
+                        ),
+                    )
+                },
+                colors = ListItemDefaults.segmentedColors(
+                    containerColor = endContainer,
+                    contentColor = endContent,
+                ),
+            ) {
+                Text(endOfItemLabel, style = MaterialTheme.typography.titleMediumEmphasized)
+            }
+
+            // Primary action CTA
+            Button(
+                onClick = {
+                    if (endOfTrackSelected) model.sleepEndOfTrack() else model.sleep(selectedMinutes)
+                    dismiss()
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                shapes = ButtonDefaults.shapes(),
+            ) {
+                Icon(ImageVector.vectorResource(R.drawable.timer), null, Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    when {
+                        endOfTrackSelected && active -> "Switch to ${endOfItemLabel.lowercase()}"
+                        endOfTrackSelected -> "Stop at ${endOfItemLabel.lowercase()}"
+                        active -> "Update timer · ${formatSleepPreset(selectedMinutes)}"
+                        else -> "Start timer · ${formatSleepPreset(selectedMinutes)}"
+                    },
+                )
             }
         }
     }
 }
 
-@Composable
-private fun SleepDial(minutes: Int, active: Boolean, change: (Int) -> Unit) {
-    val label = if (minutes == 0) "Off" else if (minutes >= 60) "${minutes / 60} h ${minutes % 60} min" else "$minutes min"
-    val primary = MaterialTheme.colorScheme.primary
-    val secondary = MaterialTheme.colorScheme.secondary
-    val track = MaterialTheme.colorScheme.surfaceContainerHighest
-    val ticks = MaterialTheme.colorScheme.outlineVariant
-    val sweep by animateFloatAsState(minutes / MaxSleepMinutes.toFloat() * 360f,
-        spring(dampingRatio = 0.7f, stiffness = 500f), label = "Sleep sweep")
-    Box(Modifier.size(272.dp).semantics {
-        contentDescription = "Sleep timer: $label. Drag around the ring to change."
-    }, contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize().pointerInput(Unit) {
-            detectDragGestures { event, _ ->
-                event.consume()
-                val centerX = size.width / 2f
-                val centerY = size.height / 2f
-                var degrees = Math.toDegrees(atan2(event.position.y - centerY,
-                    event.position.x - centerX).toDouble()).toFloat() + 90f
-                if (degrees < 0f) degrees += 360f
-                val raw = degrees / 360f * MaxSleepMinutes
-                change((raw / 5f).roundToInt().coerceIn(0, MaxSleepMinutes / 5) * 5)
-            }
-        }) {
-            val center = size.center
-            val radius = size.minDimension / 2f - 22.dp.toPx()
-            val stroke = 14.dp.toPx()
-            drawCircle(primary.copy(alpha = 0.10f), radius = radius - 6.dp.toPx(), center = center)
-            drawCircle(track, radius = radius, center = center, style = Stroke(stroke))
-            val tickCount = 36
-            for (index in 0 until tickCount) {
-                val angle = (index * 360f / tickCount - 90f) * PI.toFloat() / 180f
-                val outer = radius - 16.dp.toPx()
-                val inner = outer - if (index % 3 == 0) 8.dp.toPx() else 4.dp.toPx()
-                drawLine(ticks.copy(alpha = 0.8f),
-                    Offset(center.x + cos(angle) * inner, center.y + sin(angle) * inner),
-                    Offset(center.x + cos(angle) * outer, center.y + sin(angle) * outer),
-                    if (index % 3 == 0) 2.5.dp.toPx() else 1.5.dp.toPx(), StrokeCap.Round)
-            }
-            if (sweep > 0f) {
-                drawArc(brush = Brush.sweepGradient(listOf(primary, secondary, primary)),
-                    startAngle = -90f, sweepAngle = sweep, useCenter = false,
-                    topLeft = Offset(center.x - radius, center.y - radius), size = Size(radius * 2f, radius * 2f),
-                    style = Stroke(stroke, cap = StrokeCap.Round))
-                val end = Math.toRadians((-90f + sweep).toDouble())
-                drawCircle(primary, radius = 9.dp.toPx(),
-                    center = Offset(center.x + cos(end).toFloat() * radius, center.y + sin(end).toFloat() * radius))
-            }
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            AnimatedContent(minutes, transitionSpec = { fadeIn(spring(1f, 800f)) togetherWith fadeOut(spring(1f, 800f)) },
-                label = "Sleep minutes") { value ->
-                Text(if (value == 0) "Off" else "$value", style = MaterialTheme.typography.displayMedium,
-                    fontWeight = FontWeight.Black)
-            }
-            Text(when {
-                minutes == 0 -> "drag the ring to set"
-                minutes >= 60 -> "hours"
-                else -> "minutes"
-            }, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (active) Text("Running", Modifier.padding(top = 6.dp), style = MaterialTheme.typography.labelSmall,
-                color = primary)
-        }
-    }
+internal fun sleepTimerMenuLabel(state: MusicState): String = when (state.sleepMode) {
+    SleepTimerMode.OFF -> "Sleep timer"
+    SleepTimerMode.END_OF_TRACK ->
+        if (state.current?.isPodcast == true) "Sleep timer · End of episode" else "Sleep timer · End of track"
+    SleepTimerMode.DURATION -> "Sleep timer · ${remainingText(state.sleepRemaining)}"
+}
+
+private fun formatSleepPreset(minutes: Int): String = when {
+    minutes >= 60 && minutes % 60 == 0 -> "${minutes / 60} hr"
+    minutes >= 60 -> "${minutes / 60} hr ${minutes % 60} min"
+    else -> "$minutes min"
 }
 
 internal fun remainingText(milliseconds: Long): String {

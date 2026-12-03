@@ -250,8 +250,16 @@ private fun PodcastMiniPlayerCard(track: Track, state: MusicState, model: MusicV
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleMedium, color = colors.onPrimaryContainer)
+                    val miniEpisodeLabel = remember(track, state.queue, state.queueIndex) {
+                        podcastEpisodeSubtitle(track, state.queue, state.queueIndex)
+                    }
                     Text(
-                        if (state.duration > 0) "${time(state.position)} / ${time(state.duration)}" else track.album.ifBlank { track.artist },
+                        when {
+                            miniEpisodeLabel.isNotBlank() && state.duration > 0 -> "$miniEpisodeLabel · ${time(state.position)} / ${time(state.duration)}"
+                            miniEpisodeLabel.isNotBlank() -> miniEpisodeLabel
+                            state.duration > 0 -> "${time(state.position)} / ${time(state.duration)}"
+                            else -> track.album.ifBlank { track.artist }
+                        },
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodySmall, color = colors.onPrimaryContainer.copy(alpha = 0.8f),
                     )

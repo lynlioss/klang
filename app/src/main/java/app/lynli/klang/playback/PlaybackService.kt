@@ -61,6 +61,7 @@ class PlaybackService : MediaSessionService() {
     private var restoringQueue = false
     private val recovery = SourcePlaybackRecovery()
     private var recoveryTask: Runnable? = null
+    private var sleepFadeJob: Job? = null
     private var stableSince = 0L
     private var bufferingSince = 0L
     private val routeCallback = object : MediaRouter2.ControllerCallback() {
@@ -75,6 +76,35 @@ class PlaybackService : MediaSessionService() {
     private val handler = Handler(Looper.getMainLooper())
     private val save = object : Runnable {
         override fun run() { saveQueue(); prepareUpcoming(); checkSourcePlayback(); handler.postDelayed(this, 5_000) }
+    }
+    private val sleepTicker = object : Runnable {
+        override fun run() {
+            if (destroyed) return
+            if (SleepTimerController.tick()) {
+                fadeOutAndPauseForSleepTimer()
+            } else if (SleepTimerController.state.value.mode == SleepTimerMode.DURATION) {
+                handler.postDelayed(this, 500)
+            }
+        }
+    }
+    private fun fadeOutAndPauseForSleepTimer() {
+        sleepFadeJob?.cancel()
+        sleepFadeJob = lifecycleScope.launch {
+            val startVolume = player.volume.coerceIn(0f, 1f)
+            try {
+                if (player.isPlaying && startVolume > 0f) {
+                    val steps = 20
+                    for (step in 1..steps) {
+                        player.volume = startVolume * (1f - step.toFloat() / steps)
+                        delay(150)
+                    }
+                }
+                player.pause()
+                SleepTimerController.notifyFinished("Sleep timer finished")
+            } finally {
+                player.volume = if (startVolume > 0f) startVolume else 1f
+            }
+        }
     }
     override fun onCreate() {
         super.onCreate()
@@ -177,6 +207,16 @@ class PlaybackService : MediaSessionService() {
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
                 val podcast = mediaItem?.mediaMetadata?.extras?.getBoolean("podcast") == true
                 player.setPlaybackSpeed(if (podcast) getSharedPreferences("klang", MODE_PRIVATE).getFloat("podcastSpeed", 1f) else 1f)
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && SleepTimerController.consumeEndOfTrack()) {
+                    player.pause()
+                    SleepTimerController.notifyFinished("Sleep timer finished")
+                }
+            }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED && SleepTimerController.consumeEndOfTrack()) {
+                    player.pause()
+                    SleepTimerController.notifyFinished("Sleep timer finished")
+                }
             }
             override fun onEvents(player: Player, events: Player.Events) {
                 if (events.contains(Player.EVENT_TIMELINE_CHANGED)) queueRevision++
@@ -258,6 +298,17 @@ class PlaybackService : MediaSessionService() {
             RouteDiscoveryPreference.Builder(listOf(MediaRoute2Info.FEATURE_LIVE_AUDIO), false).build())
         updateEqRoute()
         handler.postDelayed(save, 5000)
+        lifecycleScope.launch {
+            SleepTimerController.state.collect { timer ->
+                handler.removeCallbacks(sleepTicker)
+                if (timer.mode == SleepTimerMode.DURATION) {
+                    handler.post(sleepTicker)
+                } else if (timer.mode == SleepTimerMode.OFF && sleepFadeJob?.isActive == true) {
+                    sleepFadeJob?.cancel()
+                    player.volume = 1f
+                }
+            }
+        }
     }
     private fun prepareUpcoming() {
         val streams = app.lynli.klang.plugins.SourceStreams.get(this)
@@ -407,7 +458,9 @@ class PlaybackService : MediaSessionService() {
         destroyed = true
         playbackDiagnostics.active(diagnosticTrack)?.finish("Player closed")
         lifecycleScope.cancel()
+        sleepFadeJob?.cancel()
         handler.removeCallbacks(save)
+        handler.removeCallbacks(sleepTicker)
         recoveryTask?.let(handler::removeCallbacks)
         SourceAudioCache.get(this).cancelPreparation()
         app.lynli.klang.plugins.SourceStreams.get(this).apply {

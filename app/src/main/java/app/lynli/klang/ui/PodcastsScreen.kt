@@ -166,16 +166,7 @@ internal fun PodcastsScreen(
         }
     }
     val recommendationSections = remember(state.podcastRecommendations, state.podcastRecommendedEpisodes) {
-        val sectionOrder = linkedMapOf<String, Pair<MutableList<SourceCollection>, MutableList<PodcastHomeEpisode>>>()
-        state.podcastRecommendations.forEach { show ->
-            val title = show.section.ifBlank { "Recommended shows" }
-            sectionOrder.getOrPut(title) { mutableListOf<SourceCollection>() to mutableListOf() }.first += show
-        }
-        state.podcastRecommendedEpisodes.forEach { ep ->
-            val title = ep.section.ifBlank { "Recommended episodes" }
-            sectionOrder.getOrPut(title) { mutableListOf<SourceCollection>() to mutableListOf() }.second += ep
-        }
-        sectionOrder.entries.map { Triple(it.key, it.value.first.distinctBy { s -> s.identity }, it.value.second.distinctBy { e -> e.track.id }) }
+        buildPodcastRecommendationSections(state.podcastRecommendations, state.podcastRecommendedEpisodes)
     }
     val hasRecommendations = recommendationSections.isNotEmpty()
 
@@ -900,4 +891,122 @@ internal fun PodcastEpisodeCard(
 internal fun episodeDuration(milliseconds: Long): String {
     val minutes = milliseconds.coerceAtLeast(0) / 60_000
     return if (minutes >= 60) "${minutes / 60} hr ${minutes % 60} min" else "$minutes min"
+}
+
+private const val MinRecommendedPodcastDurationMs = 20 * 60_000L
+
+private val DuplicateYourShowsSectionTitles = setOf(
+    "your shows",
+    "your podcasts",
+    "saved shows",
+    "followed shows",
+    "deine shows",
+    "deine podcasts",
+)
+
+private val NonPodcastSectionKeywords = listOf(
+    "video",
+    "clip",
+    "short",
+    "audiobook",
+    "hörbuch",
+    "trailer",
+    "highlight",
+    "youtube",
+    "watch",
+)
+
+internal fun buildPodcastRecommendationSections(
+    shows: List<SourceCollection>,
+    episodes: List<PodcastHomeEpisode>,
+): List<Triple<String, List<SourceCollection>, List<PodcastHomeEpisode>>> {
+    val rejectedShowIds = mutableSetOf<String>()
+    val rejectedShowTitles = mutableSetOf<String>()
+    val acceptedEpisodes = mutableListOf<PodcastHomeEpisode>()
+
+    episodes.forEach { entry ->
+        if (isDuplicateOrNonPodcastSection(entry.section)) return@forEach
+        if (isLikelyNonPodcastEpisode(entry.track)) {
+            entry.track.showId.takeIf { it.isNotBlank() }?.let { rejectedShowIds += it.lowercase() }
+            entry.track.album.trim().takeIf { it.isNotBlank() }?.let { rejectedShowTitles += it.lowercase() }
+            return@forEach
+        }
+        acceptedEpisodes += entry
+    }
+
+    val acceptedShows = shows.filter { show ->
+        if (isDuplicateOrNonPodcastSection(show.section)) return@filter false
+        if (show.id.lowercase() in rejectedShowIds || show.identity.lowercase() in rejectedShowIds) return@filter false
+        if (show.title.trim().lowercase() in rejectedShowTitles) return@filter false
+        !isLikelyNonPodcastShow(show)
+    }
+
+    val sectionOrder = linkedMapOf<String, Pair<MutableList<SourceCollection>, MutableList<PodcastHomeEpisode>>>()
+    acceptedShows.forEach { show ->
+        val title = show.section.ifBlank { "Recommended shows" }
+        sectionOrder.getOrPut(title) { mutableListOf<SourceCollection>() to mutableListOf() }.first += show
+    }
+    acceptedEpisodes.forEach { ep ->
+        val title = ep.section.ifBlank { "Recommended episodes" }
+        sectionOrder.getOrPut(title) { mutableListOf<SourceCollection>() to mutableListOf() }.second += ep
+    }
+    return sectionOrder.entries.mapNotNull { (title, pair) ->
+        val uniqueShows = pair.first.distinctBy { it.identity }
+        val uniqueEpisodes = pair.second.distinctBy { it.track.id }
+        if (uniqueShows.isEmpty() && uniqueEpisodes.isEmpty()) null
+        else Triple(title, uniqueShows, uniqueEpisodes)
+    }
+}
+
+internal fun isDuplicateOrNonPodcastSection(section: String): Boolean {
+    val normalized = section.trim().lowercase()
+    if (normalized in DuplicateYourShowsSectionTitles) return true
+    return NonPodcastSectionKeywords.any { keyword -> normalized.contains(keyword) }
+}
+
+internal fun isLikelyNonPodcastEpisodeMetadata(
+    isPodcast: Boolean,
+    durationMs: Long,
+    shareUrl: String? = null,
+    sourcePayload: String? = null,
+): Boolean {
+    if (!isPodcast) return true
+    if (durationMs in 1 until MinRecommendedPodcastDurationMs) return true
+    val urlLower = shareUrl.orEmpty().lowercase()
+    if (urlLower.contains("youtube.com") || urlLower.contains("youtu.be")) return true
+    val payload = sourcePayload?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
+    if (payload != null) {
+        val url = payload.optString("url").lowercase()
+        if (url.contains("youtube.com") || url.contains("youtu.be")) return true
+        val mediaType = payload.optString("mediaType").uppercase()
+        if (mediaType == "VIDEO") return true
+        val epType = payload.optString("episodeType").ifBlank { payload.optString("type") }.uppercase()
+        if (epType in setOf("TRAILER", "CLIP", "VIDEO_CLIP", "SHORT")) return true
+        if (payload.optBoolean("isShort") || payload.optBoolean("isPodcastShort")) return true
+    }
+    return false
+}
+
+private fun isLikelyNonPodcastEpisode(track: Track): Boolean =
+    isLikelyNonPodcastEpisodeMetadata(track.isPodcast, track.durationMs, track.shareUrl, track.sourcePayload)
+
+internal fun isLikelyNonPodcastShow(show: SourceCollection): Boolean {
+    if (show.kind != "show") return true
+    val payload = runCatching { org.json.JSONObject(show.payload) }.getOrNull()
+    val url = payload?.optString("url").orEmpty().lowercase()
+    if (url.contains("youtube.com") || url.contains("youtu.be")) return true
+    val mediaType = payload?.optString("mediaType").orEmpty().uppercase()
+    if (mediaType == "VIDEO") return true
+    val podcastType = payload?.optString("podcastType").orEmpty()
+        .ifBlank { payload?.optString("type").orEmpty() }.uppercase()
+    if (podcastType in setOf("VIDEO", "CREATOR_VIDEO", "AUDIOBOOK", "COURSE", "CLIP")) return true
+    val description = payload?.optString("description").orEmpty().lowercase()
+    val titleLower = show.title.lowercase()
+    val subtitleLower = show.subtitle.lowercase()
+    val mentionsPodcast = titleLower.contains("podcast") || description.contains("podcast") || subtitleLower.contains("podcast")
+    if (!mentionsPodcast) {
+        val creatorHints = listOf("youtube.com", "youtu.be", "youtube-kanal", "youtube channel", "twitch.tv", "tiktok", "clips", "shorts")
+        if (creatorHints.any { description.contains(it) || subtitleLower.contains(it) }) return true
+    }
+    return false
 }
