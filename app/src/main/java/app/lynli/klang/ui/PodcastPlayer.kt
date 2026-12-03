@@ -35,7 +35,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
@@ -92,11 +91,10 @@ internal fun PodcastPlayer(
     val activeQualityId = state.podcastVideoQuality
 
     // Never show an empty black video box while loading or for audio-only episodes.
-    // Keep the TextureView attached invisibly during load so Media3 decodes video when present,
-    // and reveal the 16:9 player only once video tracks and frame dimensions are confirmed.
-    val canHaveVideo = (episode.video || episode.providerId != null) && activeQualityId != "audio"
-    val videoConfirmed = state.videoAvailable && state.videoSizeAvailable && activeQualityId != "audio"
-    val mountSurface = canHaveVideo && (!state.mediaReady || state.videoAvailable)
+    // Media3 populates currentTracks with TRACK_TYPE_VIDEO as soon as the media headers are ready
+    // (before any Surface is attached), so showing the single visible TextureView once ready
+    // avoids both empty loading boxes and surface-attachment deadlocks.
+    val showVideo = state.mediaReady && state.videoAvailable && activeQualityId != "audio"
 
     var videoBounds by remember { mutableStateOf<android.graphics.Rect?>(null) }
     var fullscreen by rememberSaveable { mutableStateOf(false) }
@@ -128,8 +126,8 @@ internal fun PodcastPlayer(
         }
     }
 
-    LaunchedEffect(videoView, cinemaMode, videoConfirmed, state.playing, pip, fullscreen) {
-        if (!cinemaMode || !videoConfirmed || pip || fullscreen) return@LaunchedEffect
+    LaunchedEffect(videoView, cinemaMode, showVideo, state.playing, pip, fullscreen) {
+        if (!cinemaMode || !showVideo || pip || fullscreen) return@LaunchedEffect
         while (true) {
             val texture = videoView?.videoSurfaceView as? TextureView
             if (texture != null && texture.isAvailable) {
@@ -176,11 +174,11 @@ internal fun PodcastPlayer(
         }
     }
 
-    DisposableEffect(episode.id, videoConfirmed) {
+    DisposableEffect(episode.id, showVideo) {
         onDispose { activity?.setPictureInPictureParams(PictureInPictureParams.Builder().setAutoEnterEnabled(false).build()) }
     }
     SideEffect {
-        if (videoConfirmed) {
+        if (showVideo) {
             activity?.setPictureInPictureParams(
                 PictureInPictureParams.Builder()
                     .setAspectRatio(Rational(16, 9))
@@ -192,10 +190,10 @@ internal fun PodcastPlayer(
     }
 
     val appSurface = MaterialTheme.colorScheme.surface
-    ContentTheme(state.coverColor && !videoConfirmed, episode) {
+    ContentTheme(state.coverColor && !showVideo, episode) {
         val colors = MaterialTheme.colorScheme
-        val base = if (videoConfirmed) appSurface else colors.surface
-        val backgroundModifier = if (videoConfirmed) {
+        val base = if (showVideo) appSurface else colors.surface
+        val backgroundModifier = if (showVideo) {
             Modifier.background(base)
         } else {
             Modifier.background(
@@ -219,7 +217,7 @@ internal fun PodcastPlayer(
 
         if (fullscreen || pip) {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
-                if (mountSurface) {
+                if (showVideo) {
                     PodcastVideoSurface(
                         model = model,
                         playing = state.playing,
@@ -249,7 +247,6 @@ internal fun PodcastPlayer(
                             hasQualities = availableQualities.isNotEmpty() || episode.providerId != null,
                             onExitFullscreen = { fullscreen = false },
                             onOpenQuality = { showQualitySheet = true },
-                            onOpenSpeed = { speedMenu = true },
                             onEnterPip = {
                                 activity?.enterPictureInPictureMode(
                                     PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build(),
@@ -265,19 +262,6 @@ internal fun PodcastPlayer(
             ) {
                 val short = maxHeight < 650.dp
                 val artLimit = minOf(maxWidth - 64.dp, 360.dp)
-
-                // Hidden probe surface while waiting to see whether the episode actually has a video stream.
-                if (mountSurface && !videoConfirmed) {
-                    Box(Modifier.size(1.dp).alpha(0f)) {
-                        PodcastVideoSurface(
-                            model = model,
-                            playing = state.playing,
-                            onViewChanged = { videoView = it },
-                            onBoundsChanged = { videoBounds = it },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
-                }
 
                 Column(
                     Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
@@ -323,7 +307,7 @@ internal fun PodcastPlayer(
                                         onClick = { overflow = false; showQualitySheet = true },
                                     )
                                 }
-                                if (videoConfirmed) {
+                                if (showVideo) {
                                     DropdownMenuItem(
                                         text = { Text(if (cinemaMode) "Cinema mode · On" else "Cinema mode · Off") },
                                         leadingIcon = { Icon(ImageVector.vectorResource(R.drawable.movie_mode), null) },
@@ -386,9 +370,9 @@ internal fun PodcastPlayer(
                         }
                     }
 
-                    // Media area: real YouTube Ambient Mode glow around the video when video is confirmed,
+                    // Media area: real YouTube Ambient Mode glow around the video when video is active,
                     // or rounded artwork card while loading / audio-only.
-                    if (videoConfirmed) {
+                    if (showVideo) {
                         Box(
                             Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp),
                             contentAlignment = Alignment.Center,
@@ -478,42 +462,35 @@ internal fun PodcastPlayer(
                             )
                         }
 
-                        Spacer(Modifier.height(if (short) 16.dp else 24.dp))
+                        Spacer(Modifier.height(if (short) 12.dp else 20.dp))
 
-                        // Seekbar with scrubbing tooltip, without shuffle and repeat!
-                        ExpressiveSeekbar(state, model, scrubTooltip = true, showShuffleRepeat = false)
-
-                        Row(
-                            Modifier.fillMaxWidth().padding(vertical = if (short) 12.dp else 20.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            PodcastSkipButton(false) { model.skipPodcast(-15_000) }
-                            ExpressivePlay(
-                                playing = state.playWhenReady,
-                                click = model::togglePlay,
-                                size = if (short) 72.dp else 88.dp,
-                                loading = state.buffering,
-                            )
-                            PodcastSkipButton(true) { model.skipPodcast(30_000) }
-                        }
-
-                        // Compact M3 Expressive action pill bar matching normal music Now Playing.
+                        // Compact M3 Expressive action pill bar above seekbar & transport (matching normal Now Playing).
                         Surface(
                             shape = RoundedCornerShape(28.dp),
                             color = colors.surfaceContainerHigh.copy(alpha = 0.78f),
-                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 20.dp),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
                             Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
                                 horizontalArrangement = Arrangement.SpaceEvenly,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                TextButton({ speedMenu = true }) {
-                                    Text(
-                                        formatSpeed(state.podcastSpeed),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
+                                Box {
+                                    TextButton({ speedMenu = true }) {
+                                        Text(
+                                            formatSpeed(state.podcastSpeed),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                    PodcastSpeedDropdownMenu(
+                                        expanded = speedMenu,
+                                        current = state.podcastSpeed,
+                                        onSelect = { speed ->
+                                            speedMenu = false
+                                            model.podcastSpeed(speed)
+                                        },
+                                        onDismiss = { speedMenu = false },
                                     )
                                 }
                                 if (availableQualities.isNotEmpty() || episode.providerId != null) {
@@ -537,6 +514,26 @@ internal fun PodcastPlayer(
                                 }
                             }
                         }
+
+                        Spacer(Modifier.height(if (short) 12.dp else 20.dp))
+
+                        // Seekbar with scrubbing tooltip, without shuffle and repeat!
+                        ExpressiveSeekbar(state, model, scrubTooltip = true, showShuffleRepeat = false)
+
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = if (short) 12.dp else 20.dp, bottom = 20.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PodcastSkipButton(false) { model.skipPodcast(-15_000) }
+                            ExpressivePlay(
+                                playing = state.playWhenReady,
+                                click = model::togglePlay,
+                                size = if (short) 72.dp else 88.dp,
+                                loading = state.buffering,
+                            )
+                            PodcastSkipButton(true) { model.skipPodcast(30_000) }
+                        }
                     }
                 }
             }
@@ -554,14 +551,6 @@ internal fun PodcastPlayer(
                 model.setPodcastVideoQuality(id)
             },
             onDismiss = { showQualitySheet = false },
-        )
-        if (speedMenu) PlaybackSpeedSheet(
-            current = state.podcastSpeed,
-            onSelect = { value ->
-                speedMenu = false
-                model.podcastSpeed(value)
-            },
-            onDismiss = { speedMenu = false },
         )
     }
 }
@@ -664,6 +653,31 @@ private fun PodcastVideoSurface(
 }
 
 @Composable
+private fun PodcastSpeedDropdownMenu(
+    expanded: Boolean,
+    current: Float,
+    onSelect: (Float) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val speeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f)
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        shape = KlangMenuShape,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        speeds.forEach { speed ->
+            val selected = kotlin.math.abs(current - speed) < 0.01f
+            DropdownMenuItem(
+                text = { Text(formatSpeed(speed)) },
+                trailingIcon = { if (selected) Icon(Icons.Rounded.Check, null) },
+                onClick = { onSelect(speed) },
+            )
+        }
+    }
+}
+
+@Composable
 private fun FullscreenVideoOverlay(
     episode: Track,
     state: MusicState,
@@ -672,9 +686,9 @@ private fun FullscreenVideoOverlay(
     hasQualities: Boolean,
     onExitFullscreen: () -> Unit,
     onOpenQuality: () -> Unit,
-    onOpenSpeed: () -> Unit,
     onEnterPip: () -> Unit,
 ) {
+    var fullscreenSpeedMenu by remember { mutableStateOf(false) }
     Box(
         Modifier
             .fillMaxSize()
@@ -733,15 +747,26 @@ private fun FullscreenVideoOverlay(
                     Text(activeQualityLabel, style = MaterialTheme.typography.labelLarge)
                 }
             }
-            FilledTonalButton(
-                onClick = onOpenSpeed,
-                shapes = ButtonDefaults.shapes(),
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = Color.White.copy(alpha = 0.18f),
-                    contentColor = Color.White,
-                ),
-            ) {
-                Text(formatSpeed(state.podcastSpeed), style = MaterialTheme.typography.labelLarge)
+            Box {
+                FilledTonalButton(
+                    onClick = { fullscreenSpeedMenu = true },
+                    shapes = ButtonDefaults.shapes(),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = Color.White.copy(alpha = 0.18f),
+                        contentColor = Color.White,
+                    ),
+                ) {
+                    Text(formatSpeed(state.podcastSpeed), style = MaterialTheme.typography.labelLarge)
+                }
+                PodcastSpeedDropdownMenu(
+                    expanded = fullscreenSpeedMenu,
+                    current = state.podcastSpeed,
+                    onSelect = { speed ->
+                        fullscreenSpeedMenu = false
+                        model.podcastSpeed(speed)
+                    },
+                    onDismiss = { fullscreenSpeedMenu = false },
+                )
             }
             FilledTonalIconButton(
                 onClick = onEnterPip,
@@ -863,7 +888,14 @@ internal fun VideoQualitySheet(
                             else -> null
                         },
                         trailingContent = {
-                            RadioButton(selected = selected, onClick = null)
+                            RadioButton(
+                                selected = selected,
+                                onClick = null,
+                                colors = RadioButtonDefaults.colors(
+                                    selectedColor = content,
+                                    unselectedColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                ),
+                            )
                         },
                         colors = ListItemDefaults.segmentedColors(
                             containerColor = container,

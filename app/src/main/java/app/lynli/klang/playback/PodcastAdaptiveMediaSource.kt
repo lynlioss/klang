@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Timeline
 import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
@@ -50,7 +51,8 @@ internal class PodcastMediaSourceFactory(
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
         val uri = mediaItem.localConfiguration?.uri
         val isPodcastSource = uri?.scheme == "klang-source" &&
-            mediaItem.mediaMetadata.extras?.getBoolean("podcast") == true
+            (mediaItem.mediaMetadata.extras?.getBoolean("podcast") == true ||
+                mediaItem.mediaMetadata.mediaType == MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE)
         return if (isPodcastSource) PodcastAdaptiveMediaSource(context, mediaItem, delegate)
         else delegate.createMediaSource(mediaItem)
     }
@@ -94,7 +96,7 @@ private class PodcastAdaptiveMediaSource(
                     val built = if (hasSeparateVideo) {
                         val videoUri = Uri.parse(identity.replaceFirst("klang-source://", "klang-source-video://"))
                         val videoItem = item.buildUpon().setUri(videoUri).build()
-                        MergingMediaSource(true, true, audioSource, delegate.createMediaSource(videoItem))
+                        MergingMediaSource(audioSource, delegate.createMediaSource(videoItem))
                     } else {
                         audioSource
                     }

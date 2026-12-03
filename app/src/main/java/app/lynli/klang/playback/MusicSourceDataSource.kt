@@ -83,7 +83,10 @@ internal fun musicSourceDataSource(
                     catch (e: Exception) { throw IOException(e.message ?: "Couldn't resolve this song", e) }
                 }
                 try {
-                    val saved = attempt.measure("Check audio cache") { store.playbackCacheKey(identity)?.takeIf(cache::hasBytes) }
+                    val saved = attempt.measure("Check audio cache") {
+                        val quality = if (store.isEpisode(identity)) streams.preferredVideoQuality else null
+                        store.playbackCacheKey(identity, quality)?.takeIf(cache::hasBytes)
+                    }
                     if (attempt != null) {
                         val coverage = cache.coverage(saved)
                         attempt.markOnce("Audio cache", when {

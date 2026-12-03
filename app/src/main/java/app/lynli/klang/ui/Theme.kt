@@ -60,6 +60,41 @@ internal fun klangFilterChipShapes() = FilterChipDefaults.shapes(
     pressedShape = MaterialTheme.shapes.small,
 )
 
+/**
+ * High-contrast Material 3 switch colors that stay legible in Monochrome Dark, Monochrome Light,
+ * and Material You dynamic themes (avoiding invisible checkmarks or white-on-white tracks).
+ */
+@Composable
+internal fun klangSwitchColors(): SwitchColors {
+    val colors = MaterialTheme.colorScheme
+    return SwitchDefaults.colors(
+        checkedThumbColor = colors.onPrimary,
+        checkedTrackColor = colors.primary,
+        checkedIconColor = colors.primary,
+        uncheckedThumbColor = colors.outline,
+        uncheckedTrackColor = colors.surfaceContainerHighest,
+        uncheckedBorderColor = colors.outline,
+    )
+}
+
+/**
+ * High-contrast switch colors for master-toggle banners rendered on `primaryContainer`.
+ * In Monochrome Dark mode, `primary` and `primaryContainer` are both light, so using
+ * `onPrimaryContainer` for the checked track guarantees strong contrast across all themes.
+ */
+@Composable
+internal fun klangBannerSwitchColors(): SwitchColors {
+    val colors = MaterialTheme.colorScheme
+    return SwitchDefaults.colors(
+        checkedThumbColor = colors.primaryContainer,
+        checkedTrackColor = colors.onPrimaryContainer,
+        checkedIconColor = colors.onPrimaryContainer,
+        uncheckedThumbColor = colors.outline,
+        uncheckedTrackColor = colors.surfaceContainerHighest,
+        uncheckedBorderColor = colors.outline,
+    )
+}
+
 // Neutral surface tones keep dark mode black instead of washing the app in its accent hue.
 internal fun ColorScheme.blackSurfaces() = copy(
     surface = Color(0xFF090909), background = Color(0xFF090909),

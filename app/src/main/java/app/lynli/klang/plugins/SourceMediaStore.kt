@@ -156,12 +156,15 @@ internal class SourceMediaStore(private val context: Context) {
         write(identity, item)
     }
 
-    fun playbackCacheKey(identity: String): String? {
+    fun isEpisode(identity: String): Boolean = read(identity)?.optString("kind") == "episode"
+
+    fun playbackCacheKey(identity: String, quality: String? = null): String? {
         val item = read(identity) ?: return null
         val provider = item.optString("providerId").takeIf { it.isNotBlank() } ?: return null
         val account = read("account:$provider") ?: return null
         val version = item.optString("_klangPlaybackPluginVersion").takeIf { it.isNotBlank() } ?: return null
-        val scope = "$identity|$version|${account.optString("revision")}|${account.optString("playbackRevision")}"
+        val baseScope = "$identity|$version|${account.optString("revision")}|${account.optString("playbackRevision")}"
+        val scope = if (quality != null && item.optString("kind") == "episode") "$baseScope|$quality" else baseScope
         if (item.optString("_klangPlaybackCacheScope") != scope) return null
         return item.optString("_klangPlaybackCacheKey").takeIf { it.matches(Regex("[a-f0-9]{64}")) }
     }

@@ -352,41 +352,72 @@ private fun formatSize(bytes: Long): String = when {
 /** Review and restore files that were hidden from the library. */
 @Composable
 internal fun HiddenAudioScreen(state: MusicState, model: MusicViewModel, back: () -> Unit) {
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-            Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                UtilityIconButton(back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
-                Column(Modifier.weight(1f).padding(start = 16.dp)) {
-                    Text("Hidden audio", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text("${state.hiddenTracks.size} files · still on your phone",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                if (state.hiddenTracks.isNotEmpty()) TextButton(model::restoreAllHidden) { Text("Restore all") }
-            }
-            Text("Hidden files do not appear in Home, Search, Library, playlists or My Mix.",
-                Modifier.padding(horizontal = 24.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 24.dp)) {
-                items(state.hiddenTracks, key = { it.id }) { track ->
-                    Surface(Modifier.fillMaxWidth().padding(bottom = 4.dp).animateItem(), shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Artwork(track, Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)))
-                            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                                Text(track.title, style = MaterialTheme.typography.titleMedium, maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis)
-                                Text(track.artist, style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis)
-                            }
-                            TextButton({ model.restore(track) }) { Text("Restore") }
-                        }
+    val colors = MaterialTheme.colorScheme
+    Scaffold(
+        containerColor = colors.surface,
+        topBar = {
+            TopAppBar(
+                title = { Text("Hidden audio files", style = MaterialTheme.typography.titleLargeEmphasized) },
+                navigationIcon = {
+                    IconButton(onClick = back, shapes = IconButtonDefaults.shapes()) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back")
+                    }
+                },
+                actions = {
+                    if (state.hiddenTracks.isNotEmpty()) {
+                        TextButton(model::restoreAllHidden) { Text("Restore all") }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.surface),
+            )
+        },
+    ) { insets ->
+        LazyColumn(
+            Modifier.fillMaxSize().padding(insets),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
+        ) {
+            item(key = "hidden-info") {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = colors.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
+                ) {
+                    Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Icon(Icons.Rounded.Info, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+                        Text(
+                            if (state.hiddenTracks.isEmpty()) "Hidden files stay on your phone but do not appear in Home, Search, Library, playlists, or My Mix."
+                            else "${state.hiddenTracks.size} ${if (state.hiddenTracks.size == 1) "file" else "files"} hidden · Still on your phone and can be restored anytime.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
                     }
                 }
-                if (state.hiddenTracks.isEmpty()) item {
-                    EmptyState("Nothing hidden", "Long-press a song, then open its properties to hide it from the app.")
+            }
+            items(state.hiddenTracks.size, key = { state.hiddenTracks[it].id }) { index ->
+                val track = state.hiddenTracks[index]
+                SegmentedListItem(
+                    shapes = ListItemDefaults.segmentedShapes(index, state.hiddenTracks.size),
+                    modifier = Modifier.fillMaxWidth().animateItem(),
+                    leadingContent = {
+                        Artwork(track, Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)))
+                    },
+                    supportingContent = {
+                        Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    },
+                    trailingContent = {
+                        FilledTonalButton(
+                            onClick = { model.restore(track) },
+                            shapes = ButtonDefaults.shapes(),
+                        ) { Text("Restore") }
+                    },
+                    colors = ListItemDefaults.segmentedColors(containerColor = colors.surfaceContainerLow),
+                ) {
+                    Text(track.title, style = MaterialTheme.typography.titleMediumEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+            }
+            if (state.hiddenTracks.isEmpty()) item(key = "hidden-empty") {
+                EmptyState("Nothing hidden", "Long-press a song, then open its properties to hide it from the app.")
             }
         }
     }

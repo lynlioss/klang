@@ -410,6 +410,7 @@ private fun InstalledPluginRow(
                     checked = enabled,
                     onCheckedChange = onToggle,
                     enabled = !anyBusy,
+                    colors = klangSwitchColors(),
                     thumbContent = {
                         if (enabled) Icon(Icons.Rounded.Check, null, Modifier.size(SwitchDefaults.IconSize))
                     },
@@ -594,6 +595,7 @@ private fun PluginDetailScreen(
                         checked = active,
                         onCheckedChange = null,
                         enabled = !busy,
+                        colors = if (active) klangBannerSwitchColors() else klangSwitchColors(),
                         thumbContent = { if (active) Icon(Icons.Rounded.Check, null, Modifier.size(SwitchDefaults.IconSize)) },
                         modifier = Modifier.semantics { contentDescription = "Enable ${plugin.name}" },
                     )
@@ -848,6 +850,7 @@ private fun PluginSettingItem(
                     checked = checked,
                     onCheckedChange = null,
                     enabled = enabled,
+                    colors = klangSwitchColors(),
                     thumbContent = { if (checked) Icon(Icons.Rounded.Check, null, Modifier.size(SwitchDefaults.IconSize)) },
                     modifier = Modifier.semantics { contentDescription = setting.title },
                 )

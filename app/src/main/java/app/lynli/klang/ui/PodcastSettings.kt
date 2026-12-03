@@ -179,6 +179,7 @@ private fun PodcastSettingsMain(
                     Switch(
                         checked = preferences.enabled,
                         onCheckedChange = null,
+                        colors = if (preferences.enabled) klangBannerSwitchColors() else klangSwitchColors(),
                         thumbContent = {
                             if (preferences.enabled) Icon(Icons.Rounded.Check, null, Modifier.size(SwitchDefaults.IconSize))
                         },
@@ -293,6 +294,7 @@ private fun PodcastPlaybackSubPage(state: MusicState, model: MusicViewModel, onB
                             Switch(
                                 checked = state.podcastCinemaMode,
                                 onCheckedChange = null,
+                                colors = klangSwitchColors(),
                                 thumbContent = {
                                     if (state.podcastCinemaMode) Icon(Icons.Rounded.Check, null, Modifier.size(SwitchDefaults.IconSize))
                                 },
@@ -362,6 +364,7 @@ private fun PodcastClassificationSubPage(state: MusicState, model: MusicViewMode
                     Switch(
                         checked = preferences.autoClassify,
                         onCheckedChange = null,
+                        colors = klangSwitchColors(),
                         thumbContent = {
                             if (preferences.autoClassify) Icon(Icons.Rounded.Check, null, Modifier.size(SwitchDefaults.IconSize))
                         },

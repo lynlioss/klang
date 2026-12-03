@@ -1038,7 +1038,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             current = player.currentMediaItem?.takeUnless { item -> item.mediaId in deletedAudioIds }?.let(::track),
             playWhenReady = player.playWhenReady, hasPreviousTrack = player.hasPreviousMediaItem(), hasNextTrack = player.hasNextMediaItem(),
             buffering = player.playbackState == Player.STATE_BUFFERING, mediaReady = player.playbackState == Player.STATE_READY,
-            videoAvailable = player.currentTracks.groups.any { group -> group.type == androidx.media3.common.C.TRACK_TYPE_VIDEO && group.isSelected },
+            videoAvailable = player.currentTracks.groups.any { group ->
+                group.type == androidx.media3.common.C.TRACK_TYPE_VIDEO && group.length > 0 && (group.isSelected || group.isSupported)
+            },
             videoSizeAvailable = player.videoSize.width > 0 && player.videoSize.height > 0,
             queueIndex = player.currentMediaItemIndex, playing = player.isPlaying, position = player.currentPosition.coerceAtLeast(0),
             duration = player.duration.takeIf { value -> value > 0 } ?: player.currentMediaItem?.mediaMetadata?.extras?.getLong("durationMs") ?: 0,

@@ -19,7 +19,7 @@ internal class SourceStreams private constructor(private val context: Context) {
     private val store = SourceMediaStore.get(context)
     private val requests = StreamRequests<JSONObject>(scope)
     private val preparation = StreamPreparation(scope, prepare = { id ->
-        val storedKey = store.playbackCacheKey(id)
+        val storedKey = store.playbackCacheKey(id, if (store.isEpisode(id)) preferredVideoQuality else null)
         if (store.offlineUri(id) != null || (storedKey != null && SourceAudioCache.get(context).coverage(storedKey).complete)) {
             System.currentTimeMillis() + 60_000
         } else {
@@ -96,7 +96,7 @@ internal class SourceStreams private constructor(private val context: Context) {
         val playbackRevision = account.optString("playbackRevision").ifBlank { "default" }
         val itemJson = withContext(Dispatchers.IO) { store.item(identity) }
         val isEpisode = itemJson.optString("kind") == "episode"
-        val quality = if (isEpisode) preferredVideoQuality else "default"
+        val quality = if (isEpisode) preferredVideoQuality else null
         withContext(Dispatchers.IO) {
             if (store.acceptAccount(plugin.manifest.id, revision, playbackRevision)) {
                 requests.invalidate()
@@ -104,7 +104,8 @@ internal class SourceStreams private constructor(private val context: Context) {
                 SourceAudioCache.get(context).invalidate()
             }
         }
-        val key = "$identity|${plugin.manifest.version}|$revision|$playbackRevision|$quality"
+        val baseKey = "$identity|${plugin.manifest.version}|$revision|$playbackRevision"
+        val key = if (quality != null) "$baseKey|$quality" else baseKey
         // Reuse speculative work for the selected song and retry foreground if the source sheds it.
         var contactedPlugin = false
         val result = requests.get(key, playback) {
@@ -113,32 +114,33 @@ internal class SourceStreams private constructor(private val context: Context) {
             val args = JSONObject().put("item", itemJson)
                 // The source may shed speculative prefetch at capacity; playback must never be dropped.
                 .put("playback", playback)
-            if (isEpisode) args.put("quality", quality)
+            if (quality != null) args.put("quality", quality)
             if (refresh) args.put("refresh", true)
             if (trace != null) args.put("playbackDiagnostics", true)
             val stream = trace.measure("Wait for plugin stream response") {
                 MusicSourceClient.call(context, plugin, "stream.resolve", args, trace?.pluginEvents())
             }
             MusicSourceProtocol.stream(stream)
-            val optionalVideo = MusicSourceProtocol.optionalVideoStream(stream)
-            if (optionalVideo != null) videoStreams[identity] = optionalVideo else videoStreams.remove(identity)
-            if (isEpisode) {
-                val parsedQualities = stream.optJSONArray("qualities")?.let { arr ->
-                    (0 until arr.length()).mapNotNull { idx ->
-                        val q = arr.optJSONObject(idx) ?: return@mapNotNull null
-                        val id = q.optString("id").takeIf(String::isNotBlank) ?: return@mapNotNull null
-                        val label = q.optString("label").ifBlank { id }
-                        VideoQualityOption(id, label, q.optInt("height"), q.optBoolean("audioOnly"))
-                    }
-                }.orEmpty()
-                if (parsedQualities.isNotEmpty()) {
-                    val selected = stream.optString("selectedQuality").ifBlank { quality }
-                    mutableQualities.value = mutableQualities.value + (identity to (selected to parsedQualities))
-                }
-            }
             stream.put("_klangCacheKey", sourceAudioKey(key, stream))
             synchronized(this) { rejected.remove(identity) }
             PreparedStream(JSONObject(stream.toString()), stream.optLong("expiresAt", System.currentTimeMillis() + 60_000))
+        }
+        // Always sync the resolved adaptive video URL and available qualities on both cache hits and misses.
+        val optionalVideo = MusicSourceProtocol.optionalVideoStream(result)
+        if (optionalVideo != null) videoStreams[identity] = optionalVideo else videoStreams.remove(identity)
+        if (isEpisode) {
+            val parsedQualities = result.optJSONArray("qualities")?.let { arr ->
+                (0 until arr.length()).mapNotNull { idx ->
+                    val q = arr.optJSONObject(idx) ?: return@mapNotNull null
+                    val id = q.optString("id").takeIf(String::isNotBlank) ?: return@mapNotNull null
+                    val label = q.optString("label").ifBlank { id }
+                    VideoQualityOption(id, label, q.optInt("height"), q.optBoolean("audioOnly"))
+                }
+            }.orEmpty()
+            if (parsedQualities.isNotEmpty()) {
+                val selected = result.optString("selectedQuality").ifBlank { quality ?: "auto" }
+                mutableQualities.value = mutableQualities.value + (identity to (selected to parsedQualities))
+            }
         }
         withContext(Dispatchers.IO) {
             store.rememberPlayback(identity, result.optString("_klangCacheKey"), key, plugin.manifest.version,

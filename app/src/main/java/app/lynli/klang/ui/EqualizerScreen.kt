@@ -75,8 +75,12 @@ internal fun EqualizerScreen(back: () -> Unit, songTitle: String?, songContext: 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     UtilityIconButton(back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
                     Spacer(Modifier.weight(1f))
-                    Switch(settings.enabled, { value -> store.update { it.copy(enabled = value) } },
-                        modifier = Modifier.semantics { contentDescription = "Enable equalizer" })
+                    Switch(
+                        checked = settings.enabled,
+                        onCheckedChange = { value -> store.update { it.copy(enabled = value) } },
+                        colors = klangSwitchColors(),
+                        modifier = Modifier.semantics { contentDescription = "Enable equalizer" },
+                    )
                 }
                 BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 24.dp)) {
                     val style = MaterialTheme.typography.displayMedium
@@ -249,7 +253,13 @@ private fun AssignmentRow(title: String, subtitle: String, checked: Boolean, ena
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        Switch(checked, change, enabled = enabled, modifier = Modifier.semantics { contentDescription = "Remember equalizer for $title" })
+        Switch(
+            checked = checked,
+            onCheckedChange = change,
+            enabled = enabled,
+            colors = klangSwitchColors(),
+            modifier = Modifier.semantics { contentDescription = "Remember equalizer for $title" },
+        )
     }
 }
 

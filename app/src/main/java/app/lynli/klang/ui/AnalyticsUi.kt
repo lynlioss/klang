@@ -55,7 +55,7 @@ internal fun AnalyticsSetting(consent: AnalyticsConsent, change: (Boolean) -> Un
                 Text("$AnalyticsDescription PostHog · EU region.", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Switch(checked = enabled, onCheckedChange = null)
+            Switch(checked = enabled, onCheckedChange = null, colors = klangSwitchColors())
         }
     }
 }

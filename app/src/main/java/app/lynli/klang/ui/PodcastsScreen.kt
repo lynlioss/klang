@@ -306,7 +306,7 @@ internal fun PodcastsScreen(
             if (recEpisodes.isNotEmpty()) {
                 item(key = "sec-episodes-$sectionTitle") {
                     LazyRow(
-                        Modifier.padding(top = if (recShows.isNotEmpty()) 12.dp else 0.dp),
+                        Modifier.padding(top = if (recShows.isNotEmpty()) 16.dp else 0.dp),
                         contentPadding = PaddingValues(horizontal = 24.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -460,7 +460,12 @@ private fun RecommendedEpisodeCard(
 
 @Composable
 private fun PodcastShowGridTile(show: PodcastShow, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Column(modifier.clip(MaterialTheme.shapes.large).clickable(role = Role.Button, onClick = onClick)) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 8.dp, bottomEnd = 8.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(bottom = 4.dp),
+    ) {
         Artwork(show.artwork, Modifier.fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.large), large = true)
         Text(
             show.title,
@@ -470,7 +475,7 @@ private fun PodcastShowGridTile(show: PodcastShow, modifier: Modifier = Modifier
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        if (show.publisher.isNotBlank()) {
+        if (show.publisher.isNotBlank() && !show.publisher.equals(show.title, ignoreCase = true)) {
             Text(
                 show.publisher,
                 Modifier.padding(top = 2.dp),
