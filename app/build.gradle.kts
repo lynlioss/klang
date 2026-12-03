@@ -54,8 +54,8 @@ android {
         targetSdk = 36
         // Single source of truth for the release: scripts/bump-version.py edits
         // these two lines, and the UI reads them through BuildConfig.
-        versionCode = 56
-        versionName = "1.1.3"
+        versionCode = 57
+        versionName = "1.1.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "POSTHOG_PROJECT_TOKEN", (posthogProjectToken ?: "").buildConfigLiteral())
         buildConfigField("String", "POSTHOG_HOST", posthogHost.buildConfigLiteral())
